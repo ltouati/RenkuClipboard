@@ -1,0 +1,115 @@
+1	french	application/x-vnd.RenkuOS-Clipboard	0
+Clipboard	App		Presse-papiers
+Quick Paste	App		Collage rapide
+File	Menu		Fichier
+Edit	Menu		Édition
+History	Menu		Historique
+Snippets	Menu		Extraits
+Privacy	Menu		Confidentialité
+Help	Menu		Aide
+New Snippet…	Menu		Nouvel extrait…
+Add Collection…	Menu		Ajouter une collection…
+Open Quick Paste	Menu		Ouvrir le collage rapide
+Install Global Shortcut (Alt+Shift+V)	Menu		Installer le raccourci global (Alt+Shift+V)
+Quit	Menu		Quitter
+Copy	Menu		Copier
+Copy as Plain Text	Menu		Copier en texte brut
+Edit Text…	Menu		Modifier le texte…
+Pin / Unpin	Menu		Épingler / Désépingler
+Save as Snippet…	Menu		Enregistrer comme extrait…
+Delete	Menu		Supprimer
+Pause Capture	Menu		Suspendre la capture
+Resume Capture	Menu		Reprendre la capture
+Clear Unpinned History	Menu		Effacer l'historique non épinglé
+Clear All History…	Menu		Effacer tout l'historique…
+All Clips	Sidebar		Tous les éléments
+Pinned	Sidebar		Épinglés
+Images	Sidebar		Images
+Links	Sidebar		Liens
+Code	Sidebar		Code
+Colors	Sidebar		Couleurs
+All	Filter		Tout
+Text	Filter		Texte
+Plain Text	Kind		Texte brut
+Image	Kind		Image
+Link	Kind		Lien
+Color	Kind		Couleur
+Source Code	Kind		Code source
+PNG Image	Kind		Image PNG
+Web Link	Kind		Lien Web
+Color Swatch	Kind		Nuancier
+HISTORY	Sidebar		HISTORIQUE
+SNIPPETS	Sidebar		EXTRAITS
+PINNED	Feed		ÉPINGLÉS
+TODAY	Feed		AUJOURD'HUI
+EARLIER	Feed		PLUS TÔT
+QUICK TRANSFORMS	Inspector		TRANSFORMATIONS RAPIDES
+DETAILS	Inspector		DÉTAILS
+Search clipboard history…	Toolbar		Rechercher dans le presse-papiers…
+Type to filter clipboard history…	QuickPaste		Tapez pour filtrer l'historique…
+Pause	Toolbar		Pause
+Resume	Toolbar		Reprendre
++ New Snippet	Toolbar		+ Nouvel extrait
++ Add Collection	Sidebar		+ Ajouter une collection
+Capturing	Status		Capture active
+Paused	Status		En pause
+Passwords excluded	Status		Mots de passe exclus
+item	Status		élément
+items	Status		éléments
+Pin	Action		Épingler
+Unpin	Action		Désépingler
+Snippet	Action		Extrait
+Paste Plain	Action		Texte brut
+Edit Text	Action		Modifier
+Open Full Window	Action		Fenêtre complète
+Trim Whitespace	Transform		Suppr. espaces
+UPPERCASE	Transform		MAJUSCULES
+lowercase	Transform		minuscules
+Format JSON	Transform		Formater JSON
+URL Decode	Transform		Décoder URL
+One Line	Transform		Une ligne
+Type	Inspector		Type
+Length	Inspector		Taille
+Captured	Inspector		Capturé
+Collection	Inspector		Collection
+Source	Inspector		Source
+Dimensions	Inspector		Dimensions
+characters	Inspector		caractères
+line	Inspector		ligne
+lines	Inspector		lignes
+Copied to clipboard	Status		Copié dans le presse-papiers
+Copied plain text	Status		Texte brut copié
+Transformed and copied	Status		Transformé et copié
+Enter Copy  ·  Shift+Enter Plain Text	Footer		Entrée Copier  ·  Maj+Entrée Texte brut
+Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		Haut/Bas Naviguer  ·  Entrée Copier  ·  Maj+Entrée Texte brut  ·  1-9 Choix rapide  ·  Échap Fermer
+No clips match your filter.	Empty		Aucun élément ne correspond au filtre.
+Copy text, links, code, colors, or images to build your clipboard history.	Empty		Copiez du texte, des liens, du code, des couleurs ou des images pour remplir l'historique.
+Select a clip to preview details and quick transforms.	Empty		Sélectionnez un élément pour voir son aperçu et ses transformations.
+New Snippet	Modal		Nouvel extrait
+Snippet Title	Modal		Titre de l'extrait
+Snippet Content	Modal		Contenu de l'extrait
+Collection Name	Modal		Nom de la collection
+Add Collection	Modal		Ajouter une collection
+Edit Clip Text	Modal		Modifier le texte
+Privacy & Retention	Modal		Confidentialité et conservation
+Exclude passwords and secrets automatically	Modal		Exclure automatiquement les mots de passe et secrets
+Keep unpinned history for	Modal		Conserver l'historique non épinglé pendant
+7 days	Modal		7 jours
+30 days	Modal		30 jours
+90 days	Modal		90 jours
+Excluded apps	Modal		Applications exclues
+Save	Modal		Enregistrer
+Cancel	Modal		Annuler
+Create	Modal		Créer
+Apply	Modal		Appliquer
+Close	Modal		Fermer
+About Clipboard	Help		À propos de Presse-papiers
+Keyboard Shortcuts	Help		Raccourcis clavier
+Clipboard history is stored privately on this computer.	Modal		L'historique est stocké en privé sur cet ordinateur.
+Just now	Time		À l'instant
+Copy HEX	Action		Copier HEX
+Copy RGB	Action		Copier RGB
+Copy HSL	Action		Copier HSL
+Git & Shell	Collection		Git & Shell
+Work Replies	Collection		Réponses pro
+Signatures	Collection		Signatures

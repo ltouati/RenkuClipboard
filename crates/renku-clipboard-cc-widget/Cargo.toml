@@ -1,0 +1,17 @@
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "renku-clipboard-cc-widget"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RenkuShell Control Center capture toggle widget for RenkuClipboard"
+
+[[bin]]
+name = "renku-clipboard-widget"
+path = "src/main.rs"
+
+[dependencies]
+renku-clipboard-core = { path = "../renku-clipboard-core" }
+serde_json = "1.0"

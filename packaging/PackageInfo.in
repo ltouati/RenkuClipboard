@@ -1,0 +1,30 @@
+name			renku_clipboard
+version			@VERSION@-1
+architecture		x86_64
+summary			"Native BeOS-Style Clipboard History & Snippets Manager for RenkuOS"
+description		"Native pure-Rust Clipboard History & Snippets Manager for RenkuOS built on GPUI, featuring smart classification (Text, Images, Links, Code, Colors), Quick Transforms, reusable Snippet collections, compact Alt+Shift+V Quick-Paste overlay, automatic password exclusion, Control Center toggle widget, and SpotLight plugin."
+packager		"RenkuOS Contributors <dev@renkuos.org>"
+vendor			"RenkuOS"
+licenses {
+	"MIT"
+}
+copyrights {
+	"2026 RenkuOS Contributors"
+}
+provides {
+	renku_clipboard = @VERSION@-1
+	app:Clipboard = @VERSION@-1
+	cmd:renku_clipboard = @VERSION@-1
+}
+requires {
+	haiku
+}
+urls {
+	"https://github.com/ltouati/RenkuClipboard"
+}
+source-urls {
+	"https://github.com/ltouati/RenkuClipboard"
+}
+post-install-scripts {
+	boot/post-install/renku_clipboard_post_install.sh
+}

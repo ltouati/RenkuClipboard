@@ -1,0 +1,17 @@
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/renku-clipboard-sys",
+    "crates/renku-clipboard-core",
+    "crates/renku-clipboard-app",
+    "crates/renku-clipboard-cc-widget",
+    "crates/renku-clipboard-spotlight",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"

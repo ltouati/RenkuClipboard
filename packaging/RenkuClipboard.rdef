@@ -1,0 +1,23 @@
+// Copyright 2026, RenkuOS Contributors.
+// SPDX-License-Identifier: MIT
+
+resource app_signature "application/x-vnd.RenkuOS-Clipboard";
+resource app_flags B_MULTIPLE_LAUNCH;
+resource app_version {
+	major  = 0,
+	middle = 1,
+	minor  = 0,
+	variety = B_APPV_FINAL,
+	internal = 0,
+	short_info = "Clipboard",
+	long_info = "Native BeOS-Style Clipboard History & Snippets Manager for RenkuOS"
+};
+
+resource vector_icon {
+	$"6E636966060330364203E8B21803FAFAF8036B788C032F7CF6038B95A5090A04"
+	$"2A2A562A565C2A5C0A042C2C542C545A2C5A0A0430325032505630560A043626"
+	$"4A264A3036300A0438284828482E382E0A0435384638463C353C0A0435414B41"
+	$"4B4435440A0435484848484B354B0A04354F434F43523552090A000100000A01"
+	$"0101000A020102000A000103000A030104000A040105000A050106000A050107"
+	$"000A05010800"
+};

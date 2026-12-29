@@ -1,0 +1,25 @@
+# Copyright 2026, RenkuOS Contributors.
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "renku-clipboard-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native BeOS-style Clipboard History & Snippets Manager + Quick-Paste Overlay for RenkuOS built on GPUI"
+
+[[bin]]
+name = "renku-clipboard"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { version = "0.3.0", default-features = false }
+gpui-renku = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+renku-clipboard-core = { path = "../renku-clipboard-core" }
+renku-clipboard-sys = { path = "../renku-clipboard-sys" }
+renku-kit = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
+renku-window = { git = "https://github.com/ltouati/renku-gpui", branch = "main" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+smallvec = "1.15"

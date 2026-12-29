@@ -1,0 +1,115 @@
+1	english	application/x-vnd.RenkuOS-Clipboard	0
+Clipboard	App		Clipboard
+Quick Paste	App		Quick Paste
+File	Menu		File
+Edit	Menu		Edit
+History	Menu		History
+Snippets	Menu		Snippets
+Privacy	Menu		Privacy
+Help	Menu		Help
+New Snippet…	Menu		New Snippet…
+Add Collection…	Menu		Add Collection…
+Open Quick Paste	Menu		Open Quick Paste
+Install Global Shortcut (Alt+Shift+V)	Menu		Install Global Shortcut (Alt+Shift+V)
+Quit	Menu		Quit
+Copy	Menu		Copy
+Copy as Plain Text	Menu		Copy as Plain Text
+Edit Text…	Menu		Edit Text…
+Pin / Unpin	Menu		Pin / Unpin
+Save as Snippet…	Menu		Save as Snippet…
+Delete	Menu		Delete
+Pause Capture	Menu		Pause Capture
+Resume Capture	Menu		Resume Capture
+Clear Unpinned History	Menu		Clear Unpinned History
+Clear All History…	Menu		Clear All History…
+All Clips	Sidebar		All Clips
+Pinned	Sidebar		Pinned
+Images	Sidebar		Images
+Links	Sidebar		Links
+Code	Sidebar		Code
+Colors	Sidebar		Colors
+All	Filter		All
+Text	Filter		Text
+Plain Text	Kind		Plain Text
+Image	Kind		Image
+Link	Kind		Link
+Color	Kind		Color
+Source Code	Kind		Source Code
+PNG Image	Kind		PNG Image
+Web Link	Kind		Web Link
+Color Swatch	Kind		Color Swatch
+HISTORY	Sidebar		HISTORY
+SNIPPETS	Sidebar		SNIPPETS
+PINNED	Feed		PINNED
+TODAY	Feed		TODAY
+EARLIER	Feed		EARLIER
+QUICK TRANSFORMS	Inspector		QUICK TRANSFORMS
+DETAILS	Inspector		DETAILS
+Search clipboard history…	Toolbar		Search clipboard history…
+Type to filter clipboard history…	QuickPaste		Type to filter clipboard history…
+Pause	Toolbar		Pause
+Resume	Toolbar		Resume
++ New Snippet	Toolbar		+ New Snippet
++ Add Collection	Sidebar		+ Add Collection
+Capturing	Status		Capturing
+Paused	Status		Paused
+Passwords excluded	Status		Passwords excluded
+item	Status		item
+items	Status		items
+Pin	Action		Pin
+Unpin	Action		Unpin
+Snippet	Action		Snippet
+Paste Plain	Action		Paste Plain
+Edit Text	Action		Edit Text
+Open Full Window	Action		Open Full Window
+Trim Whitespace	Transform		Trim Whitespace
+UPPERCASE	Transform		UPPERCASE
+lowercase	Transform		lowercase
+Format JSON	Transform		Format JSON
+URL Decode	Transform		URL Decode
+One Line	Transform		One Line
+Type	Inspector		Type
+Length	Inspector		Length
+Captured	Inspector		Captured
+Collection	Inspector		Collection
+Source	Inspector		Source
+Dimensions	Inspector		Dimensions
+characters	Inspector		characters
+line	Inspector		line
+lines	Inspector		lines
+Copied to clipboard	Status		Copied to clipboard
+Copied plain text	Status		Copied plain text
+Transformed and copied	Status		Transformed and copied
+Enter Copy  ·  Shift+Enter Plain Text	Footer		Enter Copy  ·  Shift+Enter Plain Text
+Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close
+No clips match your filter.	Empty		No clips match your filter.
+Copy text, links, code, colors, or images to build your clipboard history.	Empty		Copy text, links, code, colors, or images to build your clipboard history.
+Select a clip to preview details and quick transforms.	Empty		Select a clip to preview details and quick transforms.
+New Snippet	Modal		New Snippet
+Snippet Title	Modal		Snippet Title
+Snippet Content	Modal		Snippet Content
+Collection Name	Modal		Collection Name
+Add Collection	Modal		Add Collection
+Edit Clip Text	Modal		Edit Clip Text
+Privacy & Retention	Modal		Privacy & Retention
+Exclude passwords and secrets automatically	Modal		Exclude passwords and secrets automatically
+Keep unpinned history for	Modal		Keep unpinned history for
+7 days	Modal		7 days
+30 days	Modal		30 days
+90 days	Modal		90 days
+Excluded apps	Modal		Excluded apps
+Save	Modal		Save
+Cancel	Modal		Cancel
+Create	Modal		Create
+Apply	Modal		Apply
+Close	Modal		Close
+About Clipboard	Help		About Clipboard
+Keyboard Shortcuts	Help		Keyboard Shortcuts
+Clipboard history is stored privately on this computer.	Modal		Clipboard history is stored privately on this computer.
+Just now	Time		Just now
+Copy HEX	Action		Copy HEX
+Copy RGB	Action		Copy RGB
+Copy HSL	Action		Copy HSL
+Git & Shell	Collection		Git & Shell
+Work Replies	Collection		Work Replies
+Signatures	Collection		Signatures

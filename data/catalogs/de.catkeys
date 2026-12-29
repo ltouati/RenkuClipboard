@@ -1,0 +1,115 @@
+1	german	application/x-vnd.RenkuOS-Clipboard	0
+Clipboard	App		Zwischenablage
+Quick Paste	App		Schnelleinfügen
+File	Menu		Datei
+Edit	Menu		Bearbeiten
+History	Menu		Verlauf
+Snippets	Menu		Schnipsel
+Privacy	Menu		Datenschutz
+Help	Menu		Hilfe
+New Snippet…	Menu		Neuer Schnipsel…
+Add Collection…	Menu		Sammlung hinzufügen…
+Open Quick Paste	Menu		Schnelleinfügen öffnen
+Install Global Shortcut (Alt+Shift+V)	Menu		Globales Kürzel installieren (Alt+Shift+V)
+Quit	Menu		Beenden
+Copy	Menu		Kopieren
+Copy as Plain Text	Menu		Als Klartext kopieren
+Edit Text…	Menu		Text bearbeiten…
+Pin / Unpin	Menu		Anheften / Lösen
+Save as Snippet…	Menu		Als Schnipsel speichern…
+Delete	Menu		Löschen
+Pause Capture	Menu		Aufnahme pausieren
+Resume Capture	Menu		Aufnahme fortsetzen
+Clear Unpinned History	Menu		Ungehefteten Verlauf leeren
+Clear All History…	Menu		Gesamten Verlauf leeren…
+All Clips	Sidebar		Alle Einträge
+Pinned	Sidebar		Angeheftet
+Images	Sidebar		Bilder
+Links	Sidebar		Links
+Code	Sidebar		Code
+Colors	Sidebar		Farben
+All	Filter		Alle
+Text	Filter		Text
+Plain Text	Kind		Klartext
+Image	Kind		Bild
+Link	Kind		Link
+Color	Kind		Farbe
+Source Code	Kind		Quellcode
+PNG Image	Kind		PNG-Bild
+Web Link	Kind		Weblink
+Color Swatch	Kind		Farbmuster
+HISTORY	Sidebar		VERLAUF
+SNIPPETS	Sidebar		SCHNIPSEL
+PINNED	Feed		ANGEHEFTET
+TODAY	Feed		HEUTE
+EARLIER	Feed		FRÜHER
+QUICK TRANSFORMS	Inspector		SCHNELLTRANSFORMATIONEN
+DETAILS	Inspector		DETAILS
+Search clipboard history…	Toolbar		Verlauf durchsuchen…
+Type to filter clipboard history…	QuickPaste		Tippen zum Filtern des Verlaufs…
+Pause	Toolbar		Pause
+Resume	Toolbar		Fortsetzen
++ New Snippet	Toolbar		+ Neuer Schnipsel
++ Add Collection	Sidebar		+ Sammlung hinzufügen
+Capturing	Status		Aktiv
+Paused	Status		Pausiert
+Passwords excluded	Status		Passwörter ausgeschlossen
+item	Status		Eintrag
+items	Status		Einträge
+Pin	Action		Anheften
+Unpin	Action		Lösen
+Snippet	Action		Schnipsel
+Paste Plain	Action		Klartext
+Edit Text	Action		Bearbeiten
+Open Full Window	Action		Vollansicht öffnen
+Trim Whitespace	Transform		Leerzeichen entfernen
+UPPERCASE	Transform		GROSSBUCHSTABEN
+lowercase	Transform		kleinbuchstaben
+Format JSON	Transform		JSON formatieren
+URL Decode	Transform		URL dekodieren
+One Line	Transform		Eine Zeile
+Type	Inspector		Typ
+Length	Inspector		Länge
+Captured	Inspector		Erfasst
+Collection	Inspector		Sammlung
+Source	Inspector		Quelle
+Dimensions	Inspector		Abmessungen
+characters	Inspector		Zeichen
+line	Inspector		Zeile
+lines	Inspector		Zeilen
+Copied to clipboard	Status		In Zwischenablage kopiert
+Copied plain text	Status		Klartext kopiert
+Transformed and copied	Status		Transformiert und kopiert
+Enter Copy  ·  Shift+Enter Plain Text	Footer		Enter Kopieren  ·  Umschalt+Enter Klartext
+Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		Auf/Ab Navigieren  ·  Enter Kopieren  ·  Umschalt+Enter Klartext  ·  1-9 Schnellwahl  ·  Esc Schließen
+No clips match your filter.	Empty		Keine Einträge passen zum Filter.
+Copy text, links, code, colors, or images to build your clipboard history.	Empty		Kopieren Sie Text, Links, Code, Farben oder Bilder für Ihren Verlauf.
+Select a clip to preview details and quick transforms.	Empty		Wählen Sie einen Eintrag für Vorschau und Transformationen.
+New Snippet	Modal		Neuer Schnipsel
+Snippet Title	Modal		Titel des Schnipsels
+Snippet Content	Modal		Inhalt des Schnipsels
+Collection Name	Modal		Sammlungsname
+Add Collection	Modal		Sammlung hinzufügen
+Edit Clip Text	Modal		Text bearbeiten
+Privacy & Retention	Modal		Datenschutz & Aufbewahrung
+Exclude passwords and secrets automatically	Modal		Passwörter und Geheimnisse automatisch ausschließen
+Keep unpinned history for	Modal		Ungehefteten Verlauf behalten für
+7 days	Modal		7 Tage
+30 days	Modal		30 Tage
+90 days	Modal		90 Tage
+Excluded apps	Modal		Ausgeschlossene Apps
+Save	Modal		Speichern
+Cancel	Modal		Abbrechen
+Create	Modal		Erstellen
+Apply	Modal		Anwenden
+Close	Modal		Schließen
+About Clipboard	Help		Über Zwischenablage
+Keyboard Shortcuts	Help		Tastenkürzel
+Clipboard history is stored privately on this computer.	Modal		Der Verlauf wird privat auf diesem Computer gespeichert.
+Just now	Time		Gerade eben
+Copy HEX	Action		HEX kopieren
+Copy RGB	Action		RGB kopieren
+Copy HSL	Action		HSL kopieren
+Git & Shell	Collection		Git & Shell
+Work Replies	Collection		Antwortvorlagen
+Signatures	Collection		Signaturen
