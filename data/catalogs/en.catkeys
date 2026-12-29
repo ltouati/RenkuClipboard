@@ -113,3 +113,11 @@ Copy HSL	Action		Copy HSL
 Git & Shell	Collection		Git & Shell
 Work Replies	Collection		Work Replies
 Signatures	Collection		Signatures
+Save as Snippet	Modal		Save as Snippet
+Delete Clip?	Modal		Delete Clip?
+Clear Unpinned History?	Modal		Clear Unpinned History?
+Clear All History?	Modal		Clear All History?
+This clip will be permanently removed.	Modal		This clip will be permanently removed.
+All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		All unpinned clips will be permanently removed. Pinned items and snippets will be kept.
+All clips, including pinned items and snippets, will be permanently removed.	Modal		All clips, including pinned items and snippets, will be permanently removed.
+Clear	Modal		Clear

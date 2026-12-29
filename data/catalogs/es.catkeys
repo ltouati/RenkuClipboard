@@ -113,3 +113,11 @@ Copy HSL	Action		Copiar HSL
 Git & Shell	Collection		Git y Shell
 Work Replies	Collection		Respuestas rápidas
 Signatures	Collection		Firmas
+Save as Snippet	Modal		Guardar como fragmento
+Delete Clip?	Modal		¿Eliminar recorte?
+Clear Unpinned History?	Modal		¿Limpiar historial no fijado?
+Clear All History?	Modal		¿Limpiar todo el historial?
+This clip will be permanently removed.	Modal		Este recorte se eliminará de forma permanente.
+All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		Todos los recortes no fijados se eliminarán de forma permanente. Los elementos fijados y fragmentos se conservarán.
+All clips, including pinned items and snippets, will be permanently removed.	Modal		Todos los recortes, incluidos los elementos fijados y fragmentos, se eliminarán de forma permanente.
+Clear	Modal		Limpiar

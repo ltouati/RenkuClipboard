@@ -226,6 +226,79 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Atomically writes a diagnostic E2E marker strictly inside canonicalized `/tmp`
+/// or `/boot/system/cache/tmp` without altering parent directory permissions.
+pub fn write_e2e_marker(path: &Path, content: &str) -> Result<(), String> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("marker path must be absolute without '..'".to_string());
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| "marker path has no parent".to_string())?;
+    let canon_parent =
+        fs::canonicalize(parent).map_err(|e| format!("failed to canonicalize marker dir: {e}"))?;
+    let allowed_roots: Vec<PathBuf> = ["/tmp", "/boot/system/cache/tmp"]
+        .iter()
+        .filter_map(|r| fs::canonicalize(r).ok())
+        .collect();
+    if !allowed_roots.iter().any(|r| canon_parent.starts_with(r)) {
+        return Err("marker path outside allowed temp directories".to_string());
+    }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err("refusing to overwrite symlink marker".to_string());
+    }
+
+    let pid = std::process::id();
+    let base_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("marker");
+    let mut chosen: Option<(PathBuf, File)> = None;
+    for attempt in 0u32..64 {
+        let tmp = parent.join(format!(".{base_name}.{pid}.{attempt}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&tmp)
+        {
+            Ok(f) => {
+                chosen = Some((tmp, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("failed to create marker temp file: {e}")),
+        }
+    }
+    let (tmp_path, mut file) =
+        chosen.ok_or_else(|| "could not allocate unique marker temp file".to_string())?;
+    let write_res = (|| -> Result<(), String> {
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("failed to chmod marker: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("failed to write marker: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("failed to sync marker: {e}"))?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("failed to commit marker: {e}")
+    })
+}
+
 /// Returns a UTF-8 safe prefix slice capped at `max_bytes`.
 pub fn prefix_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
@@ -380,6 +453,28 @@ mod tests {
         let dangling = dir.join("dangling.json");
         std::os::unix::fs::symlink(dir.join("missing.json"), &dangling).unwrap();
         assert!(read_file_capped_opt(&dangling, 1024).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_e2e_marker_enforces_safe_temp_paths_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!("renku_clip_marker_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ok_path = dir.join("m_ok.txt");
+        write_e2e_marker(&ok_path, "mode=main\n").unwrap();
+        assert_eq!(fs::read_to_string(&ok_path).unwrap(), "mode=main\n");
+
+        // Relative and traversal paths rejected
+        assert!(write_e2e_marker(Path::new("rel.txt"), "x").is_err());
+        assert!(write_e2e_marker(&dir.join("../escape.txt"), "x").is_err());
+
+        // Symlink target rejected
+        let sym = dir.join("m_sym.txt");
+        std::os::unix::fs::symlink(&ok_path, &sym).unwrap();
+        assert!(write_e2e_marker(&sym, "bad").is_err());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -113,3 +113,11 @@ Copy HSL	Action		HSL kopieren
 Git & Shell	Collection		Git & Shell
 Work Replies	Collection		Antwortvorlagen
 Signatures	Collection		Signaturen
+Save as Snippet	Modal		Als Schnipsel speichern
+Delete Clip?	Modal		Eintrag löschen?
+Clear Unpinned History?	Modal		Ungehefteten Verlauf leeren?
+Clear All History?	Modal		Gesamten Verlauf leeren?
+This clip will be permanently removed.	Modal		Dieser Eintrag wird dauerhaft entfernt.
+All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		Alle ungehefteten Einträge werden dauerhaft entfernt. Angeheftete Einträge und Schnipsel bleiben erhalten.
+All clips, including pinned items and snippets, will be permanently removed.	Modal		Alle Einträge, einschließlich angehefteter Einträge und Schnipsel, werden dauerhaft entfernt.
+Clear	Modal		Leeren

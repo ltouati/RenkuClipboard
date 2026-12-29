@@ -113,3 +113,11 @@ Copy HSL	Action		HSLをコピー
 Git & Shell	Collection		Git & シェル
 Work Replies	Collection		定型返信
 Signatures	Collection		署名
+Save as Snippet	Modal		スニペットとして保存
+Delete Clip?	Modal		クリップを削除しますか？
+Clear Unpinned History?	Modal		ピン留め以外の履歴を消去しますか？
+Clear All History?	Modal		すべての履歴を消去しますか？
+This clip will be permanently removed.	Modal		このクリップは完全に削除されます。
+All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		ピン留めされていないクリップはすべて完全に削除されます。ピン留め項目とスニペットは保持されます。
+All clips, including pinned items and snippets, will be permanently removed.	Modal		ピン留め項目やスニペットを含め、すべてのクリップが完全に削除されます。
+Clear	Modal		消去

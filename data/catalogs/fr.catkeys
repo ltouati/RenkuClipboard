@@ -113,3 +113,11 @@ Copy HSL	Action		Copier HSL
 Git & Shell	Collection		Git & Shell
 Work Replies	Collection		Réponses pro
 Signatures	Collection		Signatures
+Save as Snippet	Modal		Enregistrer comme extrait
+Delete Clip?	Modal		Supprimer l'élément ?
+Clear Unpinned History?	Modal		Effacer l'historique non épinglé ?
+Clear All History?	Modal		Effacer tout l'historique ?
+This clip will be permanently removed.	Modal		Cet élément sera définitivement supprimé.
+All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		Tous les éléments non épinglés seront définitivement supprimés. Les éléments épinglés et extraits seront conservés.
+All clips, including pinned items and snippets, will be permanently removed.	Modal		Tous les éléments, y compris les éléments épinglés et les extraits, seront définitivement supprimés.
+Clear	Modal		Effacer
