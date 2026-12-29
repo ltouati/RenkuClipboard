@@ -1713,7 +1713,11 @@ impl ClipboardView {
             .items_center()
             .gap(px(self.s(10.0)))
             .px(px(self.s(12.0)))
-            .py(px(self.s(9.0)))
+            .py(px(if quick_index.is_some() {
+                self.s(6.5)
+            } else {
+                self.s(8.5)
+            }))
             .overflow_hidden();
 
         if let Some(lead) = leading {
@@ -1856,6 +1860,7 @@ impl ClipboardView {
         let mut list = div()
             .id("clip-feed-scroll")
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -2104,6 +2109,7 @@ impl ClipboardView {
                 div()
                     .flex()
                     .flex_col()
+                    .items_start()
                     .gap(px(4.0))
                     .child(
                         div()
@@ -2582,6 +2588,7 @@ impl ClipboardView {
         let mut left_list = div()
             .w(px(self.s(360.0)))
             .h_full()
+            .min_h_0()
             .flex()
             .flex_col()
             .border_r_1()
@@ -2843,6 +2850,7 @@ impl ClipboardView {
 
         div()
             .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .bg(rgb(bg))
@@ -2908,6 +2916,7 @@ impl ClipboardView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .overflow_hidden()
                     .child(left_list)
@@ -3614,6 +3623,7 @@ impl Render for ClipboardView {
                             } else {
                                 fg
                             }))
+                            .whitespace_nowrap()
                             .overflow_hidden()
                             .child(SharedString::from(search_text)),
                     ),
@@ -3691,6 +3701,7 @@ impl Render for ClipboardView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .flex()
                     .overflow_hidden()
                     .child(sidebar)

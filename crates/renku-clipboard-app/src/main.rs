@@ -171,7 +171,7 @@ fn main() -> ExitCode {
 
         let (base_w, base_h) = match mode {
             WindowMode::Main => (1080.0, 660.0),
-            WindowMode::QuickPaste => (780.0, 450.0),
+            WindowMode::QuickPaste => (780.0, 476.0),
         };
         let win_w = (base_w * ui_scale).round().min(max_w);
         let win_h = (base_h * ui_scale).round().min(max_h);
