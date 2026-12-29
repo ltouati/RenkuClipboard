@@ -63,7 +63,7 @@ case_transforms_snippets_and_headless_copy() {
 
 case_png_image_roundtrip_and_gc() {
   local png_src="$WORK/seed_capture.png"
-  screenshot -s "$png_src" >/dev/null 2>&1
+  screenshot -s "$png_src" >/dev/null 2>&1 || true
   test -s "$png_src"
 
   "$CLI" record --data-dir "$WORK/data" --image "$png_src" --label "Desktop Capture.png" --source "Capture" | grep -q "Recorded"
