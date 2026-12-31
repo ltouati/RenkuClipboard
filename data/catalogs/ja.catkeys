@@ -134,3 +134,10 @@ Stored locally on this device.	Modal		このデバイス内にローカル保存
 {n}m ago	Time		{n}分前
 {n}h ago	Time		{n}時間前
 {n}d ago	Time		{n}日前
+Search clipboard & snippets…	Toolbar		クリップボードとスニペットを検索…
+Copied — press Alt+V to paste	Status		コピー済み — Alt+V で貼り付け
+Copied plain text — press Alt+V to paste	Status		プレーンテキストをコピー済み — Alt+V で貼り付け
+Press Alt+V to paste	Notification		Alt+V で貼り付け
+↑↓ Select  ·  1–6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close	Footer		↑↓ 選択  ·  1–6 / Enter コピー  ·  Alt+V 貼り付け  ·  Esc 閉じる
+↑↓ Select  ·  1–7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste	Footer		↑↓ 選択  ·  1–7 / Enter コピー  ·  Alt+V 貼り付け  ·  Alt+Shift+V クイックペースト
+All Snippets	Filter		すべてのスニペット

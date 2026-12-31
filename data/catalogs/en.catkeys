@@ -134,3 +134,10 @@ Stored locally on this device.	Modal		Stored locally on this device.
 {n}m ago	Time		{n}m ago
 {n}h ago	Time		{n}h ago
 {n}d ago	Time		{n}d ago
+Search clipboard & snippets…	Toolbar		Search clipboard & snippets…
+Copied — press Alt+V to paste	Status		Copied — press Alt+V to paste
+Copied plain text — press Alt+V to paste	Status		Copied plain text — press Alt+V to paste
+Press Alt+V to paste	Notification		Press Alt+V to paste
+↑↓ Select  ·  1–6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close	Footer		↑↓ Select  ·  1–6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close
+↑↓ Select  ·  1–7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste	Footer		↑↓ Select  ·  1–7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste
+All Snippets	Filter		All Snippets

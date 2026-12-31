@@ -2,20 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 //! Native BeOS-style GPUI UI for **RenkuClipboard**:
-//! - `WindowMode::Main`: 3-pane Clipboard History & Snippets Manager
-//! - `WindowMode::QuickPaste`: Compact `Alt+Shift+V` floating picker
+//! - `WindowMode::Main`: Apple × RenkuOS 2-pane Clipboard History & Snippets Manager
+//! - `WindowMode::QuickPaste`: Compact `Alt+Shift+V` floating picker with native shadow
 
 use crate::daemon::{
     default_boot_launch_dir, is_autostart_enabled_in, resolve_daemon_binary,
     set_background_capture_in,
 };
 use crate::icons::{ClipIcon, clip_icon_image};
+use crate::notify::NotifyReaper;
 use crate::shortcuts::install_clipboard_shortcuts;
 use gpui::{
     AnyElement, AnyWindowHandle, AppContext, Context, Div, FocusHandle, Focusable, ImageSource,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, img, px, rgb, rgba, size,
+    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Styled, Window, div,
+    img, px, rgb, rgba, size,
 };
 use renku_clipboard_core::classify::parse_color;
 use renku_clipboard_core::fs_util::{
@@ -45,8 +46,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 const MAX_FEED_RENDER_ROWS: usize = 200;
-const FEED_VISIBLE_WINDOW: usize = 12;
-const QUICK_PASTE_VISIBLE_WINDOW: usize = 9;
+const FEED_VISIBLE_WINDOW: usize = 7;
+const QUICK_PASTE_VISIBLE_WINDOW: usize = 6;
 const MAX_DISPLAY_SANITIZE_BYTES: usize = 16 * 1024;
 const MAX_SEARCH_BYTES: usize = 512;
 const MAX_SNIPPET_TITLE_BYTES: usize = 256;
@@ -225,6 +226,7 @@ pub struct ClipboardView {
     poller_started: bool,
     launch_dir: PathBuf,
     autostart_enabled: bool,
+    notify_reaper: NotifyReaper,
 }
 
 fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -299,6 +301,7 @@ impl ClipboardView {
             poller_started: false,
             launch_dir,
             autostart_enabled,
+            notify_reaper: NotifyReaper::default(),
         };
 
         let visible = view.visible_clip_ids();
@@ -360,8 +363,8 @@ impl ClipboardView {
             })
             .unwrap_or((1120.0, 680.0));
         let (base_w, base_h) = match self.mode {
-            WindowMode::Main => (1080.0, 660.0),
-            WindowMode::QuickPaste => (780.0, 476.0),
+            WindowMode::Main => (900.0, 590.0),
+            WindowMode::QuickPaste => (780.0, 500.0),
         };
         let win_w = (base_w * ui_scale).round().min(max_w);
         let win_h = (base_h * ui_scale).round().min(max_h);
@@ -676,17 +679,24 @@ impl ClipboardView {
         if cfg!(target_os = "haiku") {
             let _ = clipboard_write_text(&final_text);
         } else {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(final_text));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(final_text.clone()));
         }
         self.last_sys_count = clipboard_system_count();
-        self.status_toast = Some(
-            if plain {
-                self.tr("Copied plain text")
-            } else {
-                self.tr("Copied to clipboard")
-            }
-            .to_string(),
-        );
+        let (title, toast) = if plain {
+            (
+                self.tr("Copied plain text").to_string(),
+                self.tr("Copied plain text — press Alt+V to paste").to_string(),
+            )
+        } else {
+            (
+                self.tr("Copied to clipboard").to_string(),
+                self.tr("Copied — press Alt+V to paste").to_string(),
+            )
+        };
+        let paste_hint = self.tr("Press Alt+V to paste").to_string();
+        self.notify_reaper
+            .notify_copied(&title, Some(&final_text), &paste_hint);
+        self.status_toast = Some(toast);
     }
 
     fn copy_clip_by_id(&mut self, id: &str, plain: bool, cx: &mut Context<Self>) {
@@ -700,7 +710,17 @@ impl ClipboardView {
             self.last_written_hash = Some(sha256_hex(&bytes));
             let _ = clipboard_write_png(&bytes);
             self.last_sys_count = clipboard_system_count();
-            self.status_toast = Some(self.tr("Copied to clipboard").to_string());
+            let title = self.tr("Copied to clipboard").to_string();
+            let paste_hint = self.tr("Press Alt+V to paste").to_string();
+            let preview = format!(
+                "{} ({}×{})",
+                self.tr("Image"),
+                clip.image_width.unwrap_or(0),
+                clip.image_height.unwrap_or(0)
+            );
+            self.notify_reaper
+                .notify_copied(&title, Some(&preview), &paste_hint);
+            self.status_toast = Some(self.tr("Copied — press Alt+V to paste").to_string());
             return;
         }
         self.copy_text_to_system(&clip.text, plain, cx);
@@ -1931,9 +1951,14 @@ impl ClipboardView {
             _ => {}
         }
 
-        // Quick-Paste 1..9 instant pick when search is empty (aligned to visible scrolled window)
-        if self.mode == WindowMode::QuickPaste
-            && self.search_query.is_empty()
+        // 1..9 instant pick when search is empty and search field is not actively typed into
+        // (in QuickPaste, digits quick-pick whenever search is empty; in Main, whenever Search is unfocused)
+        let allow_digit_pick = if self.mode == WindowMode::QuickPaste {
+            self.search_query.is_empty()
+        } else {
+            self.focus_field == FocusField::None && self.search_query.is_empty()
+        };
+        if allow_digit_pick
             && !accel
             && let Some(digit) = event
                 .keystroke
@@ -1947,7 +1972,11 @@ impl ClipboardView {
             if let Some(id) = ids.get(self.feed_scroll_offset + idx).cloned() {
                 self.selected_clip_id = Some(id.clone());
                 self.copy_clip_by_id(&id, mods.shift, cx);
-                cx.quit();
+                if self.mode == WindowMode::QuickPaste {
+                    cx.quit();
+                    return;
+                }
+                cx.notify();
                 return;
             }
         }
@@ -1971,755 +2000,537 @@ impl ClipboardView {
         }
     }
 
-    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
-        let dark = self.is_dark();
-        let bg = if dark { 0x1F2227 } else { 0xF3F4F6 };
-        let card_bg = if dark { 0x262A31 } else { 0xFFFFFF };
-        let border = if dark { 0x34383F } else { 0xDCDFE4 };
-        let fg = self.theme.panel_text;
-        let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = self.accent_color();
-        let (sel_bg, sel_fg) = self.sel_tint_colors();
-
-        let rows: Vec<(SidebarFilter, ClipIcon, &str, usize)> = vec![
-            (
-                SidebarFilter::All,
-                ClipIcon::AllClips,
-                self.tr("All Clips"),
-                self.ws.count_all(),
-            ),
-            (
-                SidebarFilter::Pinned,
-                ClipIcon::Pin,
-                self.tr("Pinned"),
-                self.ws.count_pinned(),
-            ),
-            (
-                SidebarFilter::Kind(ClipKind::Text),
-                ClipIcon::Text,
-                self.tr("Text"),
-                self.ws.count_kind(ClipKind::Text),
-            ),
-            (
-                SidebarFilter::Kind(ClipKind::Image),
-                ClipIcon::Image,
-                self.tr("Images"),
-                self.ws.count_kind(ClipKind::Image),
-            ),
-            (
-                SidebarFilter::Kind(ClipKind::Link),
-                ClipIcon::Link,
-                self.tr("Links"),
-                self.ws.count_kind(ClipKind::Link),
-            ),
-            (
-                SidebarFilter::Kind(ClipKind::Code),
-                ClipIcon::Code,
-                self.tr("Code"),
-                self.ws.count_kind(ClipKind::Code),
-            ),
-            (
-                SidebarFilter::Kind(ClipKind::Color),
-                ClipIcon::Color,
-                self.tr("Colors"),
-                self.ws.count_kind(ClipKind::Color),
-            ),
-        ];
-
-        let mut history_list = div().flex().flex_col().gap(px(2.0));
-        for (idx, (filt, icon, label, count)) in rows.into_iter().enumerate() {
-            let active = self.filter == filt;
-            let row_fg = if active { sel_fg } else { fg };
-            let icon_col = if active { accent } else { muted };
-            let row_bg = if active { sel_bg } else { bg };
-            let filt_click = filt.clone();
-
-            history_list = history_list.child(
-                div()
-                    .id(("sb-hist", idx))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(self.s(10.0)))
-                    .py(px(self.s(6.0)))
-                    .rounded(px(6.0))
-                    .bg(rgb(row_bg))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, _ev, _w, cx| {
-                            v.filter = filt_click.clone();
-                            v.feed_scroll_offset = 0;
-                            v.ensure_valid_selection();
-                            v.rebuild_menus();
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(self.s(8.0)))
-                            .child(
-                                img(clip_icon_image(icon, 16, icon_col))
-                                    .w(px(self.s(14.0)))
-                                    .h(px(self.s(14.0))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(self.s(12.5)))
-                                    .text_color(rgb(row_fg))
-                                    .child(SharedString::from(label.to_string())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.5)))
-                            .text_color(rgb(if active { sel_fg } else { muted }))
-                            .child(SharedString::from(count.to_string())),
-                    ),
-            );
+    fn clip_kind_meta(&self, kind: ClipKind) -> (ClipIcon, &'static str) {
+        match kind {
+            ClipKind::Text => (ClipIcon::Text, "Plain Text"),
+            ClipKind::Image => (ClipIcon::Image, "PNG Image"),
+            ClipKind::Link => (ClipIcon::Link, "Web Link"),
+            ClipKind::Code => (ClipIcon::Code, "Source Code"),
+            ClipKind::Color => (ClipIcon::Color, "Color Swatch"),
         }
-
-        let mut col_list = div().flex().flex_col().gap(px(2.0));
-        for (idx, col) in self.ws.collections.clone().into_iter().enumerate() {
-            let filt = SidebarFilter::Collection(col.id.clone());
-            let active = self.filter == filt;
-            let cnt = self.ws.count_collection(&col.id);
-            let dot_col = col.color_u32();
-            let display_name = self.tr(&col.name).to_string();
-
-            col_list = col_list.child(
-                div()
-                    .id(("sb-col", idx))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(self.s(10.0)))
-                    .py(px(self.s(6.0)))
-                    .rounded(px(6.0))
-                    .bg(rgb(if active { sel_bg } else { bg }))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, _ev, _w, cx| {
-                            v.filter = filt.clone();
-                            v.feed_scroll_offset = 0;
-                            v.ensure_valid_selection();
-                            v.rebuild_menus();
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(self.s(8.0)))
-                            .child(
-                                div()
-                                    .w(px(self.s(8.0)))
-                                    .h(px(self.s(8.0)))
-                                    .rounded(px(4.0))
-                                    .bg(rgb(dot_col)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(self.s(12.5)))
-                                    .text_color(rgb(if active { sel_fg } else { fg }))
-                                    .child(SharedString::from(display_name)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.0)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(if cnt > 0 {
-                                cnt.to_string()
-                            } else {
-                                String::new()
-                            })),
-                    ),
-            );
-        }
-
-        let total = self.ws.count_all();
-        let unit = if total == 1 {
-            self.tr("item")
-        } else {
-            self.tr("items")
-        };
-        let status_dot = if self.ws.privacy.paused {
-            0x9A9FA8
-        } else {
-            0x22A055
-        };
-        let status_line = if self.ws.privacy.paused {
-            format!("{} · {total} {unit}", self.tr("Paused"))
-        } else {
-            format!("{} · {total} {unit}", self.tr("Capturing"))
-        };
-
-        div()
-            .w(px(self.s(204.0)))
-            .h_full()
-            .min_h_0()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .bg(rgb(bg))
-            .border_r_1()
-            .border_color(rgb(border))
-            .child(
-                div()
-                    .id("sidebar-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .p(px(self.s(10.0)))
-                    .gap(px(self.s(14.0)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(self.s(4.0)))
-                            .child(
-                                div()
-                                    .px(px(self.s(10.0)))
-                                    .text_size(px(self.s(10.5)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from(self.tr("HISTORY").to_string())),
-                            )
-                            .child(history_list),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(self.s(4.0)))
-                            .child(
-                                div()
-                                    .px(px(self.s(10.0)))
-                                    .text_size(px(self.s(10.5)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from(self.tr("SNIPPETS").to_string())),
-                            )
-                            .child(col_list)
-                            .child(
-                                div()
-                                    .id("btn-add-collection")
-                                    .px(px(self.s(10.0)))
-                                    .py(px(self.s(5.0)))
-                                    .text_size(px(self.s(12.0)))
-                                    .text_color(rgb(muted))
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|v, _ev, w, cx| {
-                                            v.dispatch_cmd(AppCmd::AddCollection, Some(w), cx);
-                                        }),
-                                    )
-                                    .child(SharedString::from(
-                                        self.tr("+ Add Collection").to_string(),
-                                    )),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .p(px(self.s(10.0)))
-                    .border_t_1()
-                    .border_color(rgb(border))
-                    .child(
-                        div()
-                            .id("sb-status-privacy")
-                            .flex()
-                            .flex_col()
-                            .gap(px(self.s(3.0)))
-                            .px(px(self.s(10.0)))
-                            .py(px(self.s(8.0)))
-                            .rounded(px(7.0))
-                            .bg(rgb(card_bg))
-                            .border_1()
-                            .border_color(rgb(border))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|v, _ev, w, cx| {
-                                    v.dispatch_cmd(AppCmd::OpenPrivacyModal, Some(w), cx);
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(self.s(6.0)))
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .w(px(self.s(7.0)))
-                                            .h(px(self.s(7.0)))
-                                            .rounded(px(4.0))
-                                            .bg(rgb(status_dot)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(self.s(11.5)))
-                                            .text_color(rgb(fg))
-                                            .child(SharedString::from(status_line)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(self.s(10.5)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from(match (
-                                        self.autostart_enabled,
-                                        self.ws.privacy.exclude_passwords,
-                                    ) {
-                                        (true, true) => format!(
-                                            "{} · {}",
-                                            self.tr("Background at boot"),
-                                            self.tr("Passwords excluded")
-                                        ),
-                                        (true, false) => {
-                                            self.tr("Background at boot").to_string()
-                                        }
-                                        (false, true) => {
-                                            self.tr("Passwords excluded").to_string()
-                                        }
-                                        (false, false) => {
-                                            self.tr("Privacy & Retention").to_string()
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
     }
 
     fn render_clip_row(
         &mut self,
-        idx: usize,
+        abs_idx: usize,
         clip: &ClipEntry,
-        selected: bool,
-        quick_index: Option<usize>,
+        is_sel: bool,
+        quick_idx: usize,
+        is_quick_paste: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let dark = self.is_dark();
-        let bg = if selected {
-            self.sel_tint_colors().0
+        let fg = self.theme.panel_text;
+        let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
+        let muted = lerp_rgb(fg, bg, 0.48);
+        let accent = self.accent_color();
+        let (sel_bg, sel_fg) = self.sel_tint_colors();
+        let hover_bg = if dark { 0x252932 } else { 0xF3F5F8 };
+        let keycap_bg = if is_sel {
+            accent
         } else if dark {
-            0x1A1C20
+            0x292D36
         } else {
             0xFFFFFF
         };
-        let border = if dark { 0x2C3038 } else { 0xECEEF2 };
-        let fg = self.theme.panel_text;
-        let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = self.accent_color();
+        let keycap_border = if is_sel {
+            accent
+        } else if dark {
+            0x3B404D
+        } else {
+            0xD6DAE2
+        };
+        let keycap_fg = if is_sel { 0xFFFFFF } else { muted };
 
-        let id_left = clip.id.clone();
-        let id_right = clip.id.clone();
-
-        let leading: Option<AnyElement> = if let Some(qidx) = quick_index {
-            let badge_bg = if dark { 0x2A2E36 } else { 0xF3F4F6 };
-            let badge_bd = if dark { 0x454B57 } else { 0xD2D6DC };
-            Some(
-                div()
-                    .w(px(self.s(22.0)))
-                    .h(px(self.s(22.0)))
-                    .rounded(px(4.0))
-                    .bg(rgb(badge_bg))
-                    .border_1()
-                    .border_color(rgb(badge_bd))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(self.s(11.0)))
-                    .text_color(rgb(muted))
-                    .child(SharedString::from((qidx + 1).to_string()))
-                    .into_any_element(),
-            )
-        } else if let Some(swatch) = clip.color_rgb() {
-            Some(
-                div()
-                    .w(px(self.s(26.0)))
-                    .h(px(self.s(26.0)))
-                    .rounded(px(5.0))
-                    .bg(rgb(swatch))
-                    .border_1()
-                    .border_color(rgb(border))
-                    .into_any_element(),
-            )
+        let (icon, kind_key) = self.clip_kind_meta(clip.kind);
+        let raw_title = if let Some(ref title) = clip.snippet_title {
+            sanitize_display_text(title, false)
         } else if clip.kind == ClipKind::Image {
-            if let Some(render_img) = self.decode_clip_image(clip) {
-                Some(
-                    div()
-                        .w(px(self.s(28.0)))
-                        .h(px(self.s(24.0)))
-                        .rounded(px(4.0))
-                        .overflow_hidden()
-                        .border_1()
-                        .border_color(rgb(border))
-                        .child(
-                            img(ImageSource::Render(render_img))
-                                .w(px(self.s(28.0)))
-                                .h(px(self.s(24.0))),
-                        )
-                        .into_any_element(),
-                )
-            } else {
-                Some(
-                    img(clip_icon_image(ClipIcon::DemoThumb, 28, muted))
-                        .w(px(self.s(28.0)))
-                        .h(px(self.s(24.0)))
-                        .into_any_element(),
-                )
-            }
-        } else if clip.pinned {
-            Some(
-                img(clip_icon_image(ClipIcon::Pin, 14, 0xE69B00))
-                    .w(px(self.s(14.0)))
-                    .h(px(self.s(14.0)))
-                    .into_any_element(),
+            format!(
+                "{} ({}×{})",
+                self.tr("Image"),
+                clip.image_width.unwrap_or(0),
+                clip.image_height.unwrap_or(0)
             )
         } else {
-            None
+            sanitize_display_text(prefix_utf8_bytes(&clip.text, 256), false)
+        };
+        let title_str = truncate_chars(raw_title.trim(), 46);
+        let title_display = if title_str.is_empty() {
+            self.tr(kind_key).to_string()
+        } else {
+            title_str
         };
 
-        let title = clip.preview_title();
         let age = self.format_age(clip.created_at);
+        let subtitle = format!("{}  ·  {}", self.tr(kind_key), age);
 
-        let mut meta_parts = Vec::new();
-        if let Some(sec) = clip.secondary_summary() {
-            if clip.snippet_title.is_some() {
-                meta_parts.push(sec);
-            } else {
-                meta_parts.push(self.tr(clip.kind.label_key()).to_string());
-                meta_parts.push(sec);
-                meta_parts.push(age);
-            }
+        let id_click = clip.id.clone();
+        let id_ctx = clip.id.clone();
+
+        let keycap = div()
+            .w(px(self.s(22.0)))
+            .h(px(self.s(22.0)))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .bg(rgb(keycap_bg))
+            .border_1()
+            .border_color(rgb(keycap_border))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(self.s(11.0)))
+            .text_color(rgb(keycap_fg))
+            .child(SharedString::from(format!("{}", quick_idx + 1)));
+
+        let leading_badge: AnyElement = if clip.kind == ClipKind::Color
+            && let Some(parsed) = parse_color(&clip.text)
+        {
+            let swatch =
+                ((parsed.r as u32) << 16) | ((parsed.g as u32) << 8) | (parsed.b as u32);
+            div()
+                .w(px(self.s(12.0)))
+                .h(px(self.s(12.0)))
+                .flex_shrink_0()
+                .rounded(px(3.0))
+                .bg(rgb(swatch))
+                .border_1()
+                .border_color(rgb(if dark { 0x4A505E } else { 0xC6CBD4 }))
+                .into_any_element()
         } else {
-            meta_parts.push(self.tr(clip.kind.label_key()).to_string());
-            meta_parts.push(age);
-            if let Some(ref src) = clip.source_app {
-                meta_parts.push(src.clone());
-            }
-        }
-        let subtitle = meta_parts.join(" · ");
+            img(clip_icon_image(icon, 13, if is_sel { sel_fg } else { muted }))
+                .w(px(self.s(13.0)))
+                .h(px(self.s(13.0)))
+                .flex_shrink_0()
+                .into_any_element()
+        };
 
-        let mut row_content = div()
-            .flex_1()
+        let mut row = div()
+            .id(("clip-row", abs_idx))
+            .relative()
+            .w_full()
             .flex()
             .items_center()
             .gap(px(self.s(10.0)))
-            .px(px(self.s(12.0)))
-            .py(px(if quick_index.is_some() {
-                self.s(6.5)
-            } else {
-                self.s(8.5)
-            }))
-            .overflow_hidden();
-
-        if let Some(lead) = leading {
-            row_content = row_content.child(lead);
-        }
-
-        if quick_index.is_some() {
-            if let Some(swatch) = clip.color_rgb() {
-                row_content = row_content.child(
-                    div()
-                        .w(px(self.s(20.0)))
-                        .h(px(self.s(20.0)))
-                        .rounded(px(4.0))
-                        .bg(rgb(swatch))
-                        .border_1()
-                        .border_color(rgb(border)),
-                );
-            } else if clip.kind == ClipKind::Image {
-                if let Some(render_img) = self.decode_clip_image(clip) {
-                    row_content = row_content.child(
-                        img(ImageSource::Render(render_img))
-                            .w(px(self.s(22.0)))
-                            .h(px(self.s(18.0))),
-                    );
+            .pl(px(self.s(10.0)))
+            .pr(px(self.s(10.0)))
+            .py(px(self.s(7.0)))
+            .rounded(px(8.0))
+            .bg(rgb(if is_sel { sel_bg } else { bg }))
+            .hover(move |s| {
+                if is_sel {
+                    s
                 } else {
-                    row_content = row_content.child(
-                        img(clip_icon_image(ClipIcon::DemoThumb, 22, muted))
-                            .w(px(self.s(22.0)))
-                            .h(px(self.s(18.0))),
-                    );
+                    s.bg(rgb(hover_bg))
                 }
-            }
-        }
-
-        row_content = row_content.child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .text_size(px(self.s(12.5)))
-                        .text_color(rgb(fg))
-                        .overflow_hidden()
-                        .child(SharedString::from(title)),
-                )
-                .child(
-                    div()
-                        .text_size(px(self.s(11.0)))
-                        .text_color(rgb(muted))
-                        .overflow_hidden()
-                        .child(SharedString::from(subtitle)),
-                ),
-        );
-
-        let allow_ctx = self.mode == WindowMode::Main;
-
-        div()
-            .id(("clip-row", idx))
-            .flex()
-            .w_full()
-            .bg(rgb(bg))
-            .border_b_1()
-            .border_color(rgb(border))
+            })
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |v, ev: &MouseDownEvent, _w, cx| {
-                    v.selected_clip_id = Some(id_left.clone());
+                    v.selected_clip_id = Some(id_click.clone());
                     v.context_menu = None;
-                    v.focus_field = FocusField::None;
                     if ev.click_count >= 2 {
-                        v.copy_clip_by_id(&id_left, ev.modifiers.shift, cx);
-                        if v.mode == WindowMode::QuickPaste {
+                        v.copy_clip_by_id(&id_click, ev.modifiers.shift, cx);
+                        if is_quick_paste {
                             cx.quit();
                             return;
                         }
                     }
-                    v.rebuild_menus();
                     cx.notify();
                 }),
-            )
-            .on_mouse_down(
+            );
+
+        if !is_quick_paste {
+            row = row.on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
-                    if !allow_ctx {
-                        return;
-                    }
-                    v.selected_clip_id = Some(id_right.clone());
-                    let raw_x = f32::from(ev.position.x);
-                    let raw_y = f32::from(ev.position.y);
-                    if raw_x.is_finite() && raw_y.is_finite() {
-                        let vp = window.viewport_size();
-                        let max_x = (f32::from(vp.width) - v.s(220.0)).max(8.0);
-                        let max_y = (f32::from(vp.height) - v.s(230.0)).max(8.0);
-                        v.context_menu = Some(ContextMenuState {
-                            x: raw_x.clamp(8.0, max_x),
-                            y: raw_y.clamp(8.0, max_y),
-                            clip_id: id_right.clone(),
-                        });
-                    }
-                    v.rebuild_menus();
+                cx.listener(move |v, ev: &MouseDownEvent, _w, cx| {
+                    v.selected_clip_id = Some(id_ctx.clone());
+                    v.menu_state.close();
+                    v.context_menu = Some(ContextMenuState {
+                        x: f32::from(ev.position.x),
+                        y: f32::from(ev.position.y),
+                        clip_id: id_ctx.clone(),
+                    });
                     cx.notify();
                 }),
-            )
-            .child(
+            );
+        }
+
+        if is_sel {
+            row = row.child(
                 div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(self.s(6.0)))
+                    .bottom(px(self.s(6.0)))
                     .w(px(3.0))
-                    .h_full()
-                    .bg(rgb(if selected { accent } else { bg })),
-            )
-            .child(row_content)
+                    .rounded(px(2.0))
+                    .bg(rgb(accent)),
+            );
+        }
+
+        let mut meta_row = div()
+            .flex()
+            .items_center()
+            .gap(px(self.s(6.0)))
+            .text_size(px(self.s(11.0)))
+            .text_color(rgb(muted))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(SharedString::from(subtitle));
+
+        if clip.pinned {
+            meta_row = meta_row.child(
+                img(clip_icon_image(ClipIcon::Pin, 10, accent))
+                    .w(px(self.s(10.0)))
+                    .h(px(self.s(10.0)))
+                    .flex_shrink_0(),
+            );
+        }
+
+        row.child(keycap).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(self.s(2.0)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(self.s(6.0)))
+                        .min_w_0()
+                        .child(leading_badge)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(self.s(12.5)))
+                                .text_color(rgb(if is_sel { sel_fg } else { fg }))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(SharedString::from(title_display)),
+                        ),
+                )
+                .child(meta_row),
+        )
     }
 
-    fn render_feed(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_preview_pane(&mut self, is_quick_paste: bool, cx: &mut Context<Self>) -> Div {
         let dark = self.is_dark();
-        let bg = if dark { 0x1A1C20 } else { 0xFFFFFF };
-        let border = if dark { 0x34383F } else { 0xDCDFE4 };
+        let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
+        let card_bg = if dark { 0x242832 } else { 0xF6F7F9 };
+        let pill_bg = if dark { 0x2B303B } else { 0xFFFFFF };
+        let border = if dark { 0x343946 } else { 0xE2E5EC };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg, 0.48);
-
-        let all_clips: Vec<ClipEntry> = self
-            .ws
-            .filtered_clips(&self.filter, &self.search_query)
-            .into_iter()
-            .take(MAX_FEED_RENDER_ROWS)
-            .cloned()
-            .collect();
-        let total = all_clips.len();
-        let max_off = total.saturating_sub(FEED_VISIBLE_WINDOW);
-        if self.feed_scroll_offset > max_off {
-            self.feed_scroll_offset = max_off;
-        }
-        let start = self.feed_scroll_offset;
-        let end = (start + FEED_VISIBLE_WINDOW).min(total);
-        let sel_id = self.selected_clip_id.clone();
-
-        let mut list = div()
-            .id("clip-feed-scroll")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .on_scroll(cx.listener(move |v, ev: &ScrollEvent, _w, cx| {
-                let dy = match ev.delta {
-                    ScrollDelta::Lines(pt) => -pt.y,
-                    ScrollDelta::Pixels(pt) => -f32::from(pt.y) / 36.0,
-                };
-                if dy.is_finite() && dy.abs() > 0.05 {
-                    let step = if dy > 0.0 { 1isize } else { -1isize };
-                    let count = v.visible_clip_ids().len();
-                    let max_scroll = count.saturating_sub(FEED_VISIBLE_WINDOW) as isize;
-                    v.feed_scroll_offset =
-                        (v.feed_scroll_offset as isize + step).clamp(0, max_scroll) as usize;
-                    cx.notify();
-                }
-            }));
-
-        if all_clips.is_empty() {
-            list = list.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .p(px(self.s(24.0)))
-                    .gap(px(self.s(6.0)))
-                    .child(
-                        div()
-                            .text_size(px(self.s(13.0)))
-                            .text_color(rgb(fg))
-                            .child(SharedString::from(
-                                self.tr("No clips match your filter.").to_string(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(
-                                self.tr("Copy text, links, code, colors, or images to build your clipboard history.")
-                                    .to_string(),
-                            )),
-                    ),
-            );
-        } else {
-            let today_cutoff = self.now_secs.saturating_sub(86_400);
-            let mut showed_pinned_hdr = false;
-            let mut showed_today_hdr = false;
-            let mut showed_earlier_hdr = false;
-
-            for (idx, clip) in all_clips[start..end].iter().enumerate() {
-                let abs_idx = start + idx;
-                if clip.pinned && !showed_pinned_hdr {
-                    showed_pinned_hdr = true;
-                    list = list.child(
-                        div()
-                            .px(px(self.s(14.0)))
-                            .pt(px(self.s(10.0)))
-                            .pb(px(self.s(4.0)))
-                            .text_size(px(self.s(10.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(self.tr("PINNED").to_string())),
-                    );
-                } else if !clip.pinned && clip.created_at >= today_cutoff && !showed_today_hdr {
-                    showed_today_hdr = true;
-                    list = list.child(
-                        div()
-                            .px(px(self.s(14.0)))
-                            .pt(px(self.s(10.0)))
-                            .pb(px(self.s(4.0)))
-                            .text_size(px(self.s(10.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(self.tr("TODAY").to_string())),
-                    );
-                } else if !clip.pinned && clip.created_at < today_cutoff && !showed_earlier_hdr {
-                    showed_earlier_hdr = true;
-                    list = list.child(
-                        div()
-                            .px(px(self.s(14.0)))
-                            .pt(px(self.s(10.0)))
-                            .pb(px(self.s(4.0)))
-                            .text_size(px(self.s(10.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(self.tr("EARLIER").to_string())),
-                    );
-                }
-                let is_sel = sel_id.as_deref() == Some(clip.id.as_str());
-                let row = self.render_clip_row(abs_idx, clip, is_sel, None, cx);
-                list = list.child(row);
-            }
-        }
-
-        div()
-            .w(px(self.s(344.0)))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(bg))
-            .border_r_1()
-            .border_color(rgb(border))
-            .child(list)
-            .child(
-                div()
-                    .px(px(self.s(14.0)))
-                    .py(px(self.s(8.0)))
-                    .border_t_1()
-                    .border_color(rgb(border))
-                    .text_size(px(self.s(11.0)))
-                    .text_color(rgb(muted))
-                    .child(SharedString::from(
-                        self.tr("Enter Copy  ·  Shift+Enter Plain Text").to_string(),
-                    )),
-            )
-    }
-
-    fn render_inspector(&mut self, cx: &mut Context<Self>) -> Div {
-        let dark = self.is_dark();
-        let bg = if dark { 0x1E2025 } else { 0xFFFFFF };
-        let card_bg = if dark { 0x252830 } else { 0xF8F9FB };
-        let border = if dark { 0x34383F } else { 0xE2E5EA };
-        let fg = self.theme.panel_text;
-        let muted = lerp_rgb(fg, bg, 0.45);
         let accent = self.accent_color();
-        let (badge_bg, badge_fg) = self.sel_tint_colors();
+        let danger = if dark { 0xF87171 } else { 0xC62828 };
 
         let Some(clip) = self.selected_clip().cloned() else {
             return div()
                 .flex_1()
+                .min_w_0()
                 .h_full()
-                .bg(rgb(bg))
                 .flex()
                 .items_center()
                 .justify_center()
                 .p(px(self.s(24.0)))
-                .text_size(px(self.s(12.5)))
-                .text_color(rgb(muted))
-                .child(SharedString::from(
-                    self.tr("Select a clip to preview details and quick transforms.")
-                        .to_string(),
-                ));
+                .bg(rgb(bg))
+                .child(
+                    div()
+                        .text_size(px(self.s(13.0)))
+                        .text_color(rgb(muted))
+                        .child(SharedString::from(
+                            self.tr("Select a clip to preview details and quick transforms.")
+                                .to_string(),
+                        )),
+                );
         };
 
+        let (kind_icon, kind_key) = self.clip_kind_meta(clip.kind);
+        let heading = if let Some(ref title) = clip.snippet_title {
+            sanitize_display_text(title, false)
+        } else {
+            self.tr(kind_key).to_string()
+        };
+        let age = self.format_age(clip.created_at);
+        let detail_meta = if clip.kind == ClipKind::Image {
+            format!(
+                "{}×{}  ·  {}",
+                clip.image_width.unwrap_or(0),
+                clip.image_height.unwrap_or(0),
+                age
+            )
+        } else {
+            let chars = clip.text.chars().count();
+            let lines = clip.text.lines().count().max(1);
+            let line_lbl = if lines == 1 {
+                self.tr("line")
+            } else {
+                self.tr("lines")
+            };
+            format!("{chars} {}  ·  {lines} {line_lbl}  ·  {age}", self.tr("characters"))
+        };
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(self.s(10.0)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(self.s(7.0)))
+                    .min_w_0()
+                    .child(
+                        img(clip_icon_image(kind_icon, 14, accent))
+                            .w(px(self.s(14.0)))
+                            .h(px(self.s(14.0)))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(self.s(13.0)))
+                            .text_color(rgb(fg))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(SharedString::from(truncate_chars(&heading, 48))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(self.s(11.0)))
+                    .text_color(rgb(muted))
+                    .whitespace_nowrap()
+                    .child(SharedString::from(detail_meta)),
+            );
+
+        // Spacious expanding preview card matching Mock-up #2
+        let preview_content: AnyElement = if clip.kind == ClipKind::Image {
+            if let Some(img_handle) = self.decode_clip_image(&clip) {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(self.s(8.0)))
+                    .child(
+                        img(ImageSource::Render(img_handle))
+                            .max_w(px(self.s(380.0)))
+                            .max_h(px(self.s(210.0))),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(self.s(12.5)))
+                    .text_color(rgb(muted))
+                    .child(SharedString::from(self.tr("PNG Image").to_string()))
+                    .into_any_element()
+            }
+        } else if clip.kind == ClipKind::Color
+            && let Some(parsed) = parse_color(&clip.text)
+        {
+            let swatch = parsed.rgb_u32;
+            let hex_val = parsed.hex;
+            let rgb_val = parsed.rgb_label;
+            let hsl_val = parsed.hsl_label;
+            let hex_c = hex_val.clone();
+            let rgb_c = rgb_val.clone();
+            let hsl_c = hsl_val.clone();
+
+            let mut swatch_col = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(self.s(12.0)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(self.s(110.0)))
+                        .rounded(px(8.0))
+                        .bg(rgb(swatch))
+                        .border_1()
+                        .border_color(rgb(border)),
+                );
+
+            let chips = [
+                ("color-hex", self.tr("Copy HEX"), hex_val, hex_c),
+                ("color-rgb", self.tr("Copy RGB"), rgb_val, rgb_c),
+                ("color-hsl", self.tr("Copy HSL"), hsl_val, hsl_c),
+            ];
+            let mut chip_row = div().flex().flex_wrap().gap(px(self.s(8.0)));
+            for (id, label, value, copy_val) in chips {
+                chip_row = chip_row.child(
+                    div()
+                        .id(id)
+                        .flex()
+                        .items_center()
+                        .gap(px(self.s(6.0)))
+                        .px(px(self.s(10.0)))
+                        .py(px(self.s(5.0)))
+                        .rounded(px(6.0))
+                        .bg(rgb(pill_bg))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .text_size(px(self.s(11.5)))
+                        .text_color(rgb(fg))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _ev, _w, cx| {
+                                v.copy_text_to_system(&copy_val, false, cx);
+                                if is_quick_paste {
+                                    cx.quit();
+                                    return;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(SharedString::from(format!("{label}: {value}"))),
+                );
+            }
+            swatch_col = swatch_col.child(chip_row);
+            swatch_col.into_any_element()
+        } else if clip.kind == ClipKind::Code {
+            let safe = sanitize_display_text(
+                prefix_utf8_bytes(&clip.text, MAX_DISPLAY_SANITIZE_BYTES),
+                true,
+            );
+            let max_lines = if is_quick_paste { 12 } else { 14 };
+            let mut code_lines = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(self.s(3.0)));
+            for (ln_idx, line) in safe.lines().take(max_lines).enumerate() {
+                let line_clean = truncate_chars(line, 92);
+                code_lines = code_lines.child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(self.s(10.0)))
+                        .child(
+                            div()
+                                .w(px(self.s(22.0)))
+                                .flex_shrink_0()
+                                .text_size(px(self.s(11.5)))
+                                .text_color(rgb(muted))
+                                .child(SharedString::from(format!("{:>2}", ln_idx + 1))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(self.s(12.0)))
+                                .text_color(rgb(fg))
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .child(SharedString::from(line_clean)),
+                        ),
+                );
+            }
+            code_lines.into_any_element()
+        } else {
+            let safe = sanitize_display_text(
+                prefix_utf8_bytes(&clip.text, MAX_DISPLAY_SANITIZE_BYTES),
+                true,
+            );
+            let shown = truncate_chars(&safe, if is_quick_paste { 700 } else { 900 });
+            div()
+                .w_full()
+                .text_size(px(self.s(13.0)))
+                .text_color(rgb(if clip.kind == ClipKind::Link {
+                    accent
+                } else {
+                    fg
+                }))
+                .child(SharedString::from(shown))
+                .into_any_element()
+        };
+
+        let preview_card = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(self.s(14.0)))
+            .rounded(px(10.0))
+            .bg(rgb(card_bg))
+            .border_1()
+            .border_color(rgb(border))
+            .overflow_hidden()
+            .child(preview_content);
+
+        let mut pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(self.s(10.0)))
+            .p(px(self.s(14.0)))
+            .bg(rgb(bg))
+            .child(header)
+            .child(preview_card);
+
+        // Compact Quick Transforms pills in Main mode (for non-image clips)
+        if !is_quick_paste && clip.kind != ClipKind::Image {
+            let ops = [
+                (QuickTransform::TrimWhitespace, "Trim Whitespace"),
+                (QuickTransform::Uppercase, "UPPERCASE"),
+                (QuickTransform::Lowercase, "lowercase"),
+                (QuickTransform::FormatJson, "Format JSON"),
+                (QuickTransform::UrlDecode, "URL Decode"),
+                (QuickTransform::OneLine, "One Line"),
+            ];
+            let mut tx_bar = div().flex().flex_wrap().items_center().gap(px(self.s(6.0)));
+            for (i, (op, lbl)) in ops.into_iter().enumerate() {
+                tx_bar = tx_bar.child(
+                    div()
+                        .id(("tx-pill", i))
+                        .px(px(self.s(8.0)))
+                        .py(px(self.s(3.0)))
+                        .rounded(px(5.0))
+                        .bg(rgb(card_bg))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .text_size(px(self.s(11.0)))
+                        .text_color(rgb(muted))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _ev, _w, cx| {
+                                v.apply_quick_transform(op, cx);
+                                cx.notify();
+                            }),
+                        )
+                        .child(SharedString::from(self.tr(lbl).to_string())),
+                );
+            }
+            pane = pane.child(tx_bar);
+        }
+
+        // Bottom primary action bar matching Mock-up #2
         let pin_label = if clip.pinned {
             self.tr("Unpin")
         } else {
             self.tr("Pin")
         };
-        let is_image = clip.kind == ClipKind::Image;
 
-        let mut action_btns = div().flex().items_center().gap(px(self.s(6.0))).child(
+        let mut left_actions = div().flex().items_center().gap(px(self.s(8.0))).child(
             div()
-                .id("insp-copy")
-                .px(px(self.s(12.0)))
-                .py(px(self.s(5.0)))
+                .id("btn-copy")
+                .flex()
+                .items_center()
+                .gap(px(self.s(5.0)))
+                .px(px(self.s(14.0)))
+                .py(px(self.s(6.0)))
                 .rounded(px(6.0))
                 .bg(rgb(accent))
                 .text_size(px(self.s(12.0)))
@@ -2734,14 +2545,14 @@ impl ClipboardView {
                 .child(SharedString::from(self.tr("Copy").to_string())),
         );
 
-        if !is_image {
-            action_btns = action_btns.child(
+        if clip.kind != ClipKind::Image {
+            left_actions = left_actions.child(
                 div()
-                    .id("insp-plain")
+                    .id("btn-copy-plain")
                     .px(px(self.s(10.0)))
-                    .py(px(self.s(5.0)))
+                    .py(px(self.s(6.0)))
                     .rounded(px(6.0))
-                    .bg(rgb(card_bg))
+                    .bg(rgb(pill_bg))
                     .border_1()
                     .border_color(rgb(border))
                     .text_size(px(self.s(12.0)))
@@ -2757,13 +2568,16 @@ impl ClipboardView {
             );
         }
 
-        action_btns = action_btns.child(
+        left_actions = left_actions.child(
             div()
-                .id("insp-pin")
+                .id("btn-pin")
+                .flex()
+                .items_center()
+                .gap(px(self.s(4.0)))
                 .px(px(self.s(10.0)))
-                .py(px(self.s(5.0)))
+                .py(px(self.s(6.0)))
                 .rounded(px(6.0))
-                .bg(rgb(card_bg))
+                .bg(rgb(pill_bg))
                 .border_1()
                 .border_color(rgb(border))
                 .text_size(px(self.s(12.0)))
@@ -2775,415 +2589,96 @@ impl ClipboardView {
                         v.dispatch_cmd(AppCmd::TogglePinSelected, Some(w), cx);
                     }),
                 )
+                .child(
+                    img(clip_icon_image(
+                        ClipIcon::Pin,
+                        11,
+                        if clip.pinned { accent } else { muted },
+                    ))
+                    .w(px(self.s(11.0)))
+                    .h(px(self.s(11.0))),
+                )
                 .child(SharedString::from(pin_label.to_string())),
         );
 
-        if !is_image {
-            action_btns = action_btns.child(
+        let mut right_actions = div().flex().items_center().gap(px(self.s(6.0)));
+        if is_quick_paste {
+            right_actions = right_actions.child(
                 div()
-                    .id("insp-snip")
+                    .id("btn-open-full")
                     .px(px(self.s(10.0)))
-                    .py(px(self.s(5.0)))
+                    .py(px(self.s(6.0)))
                     .rounded(px(6.0))
-                    .bg(rgb(card_bg))
+                    .bg(rgb(pill_bg))
                     .border_1()
                     .border_color(rgb(border))
-                    .text_size(px(self.s(12.0)))
-                    .text_color(rgb(fg))
+                    .text_size(px(self.s(11.5)))
+                    .text_color(rgb(muted))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|v, _ev, w, cx| {
-                            v.dispatch_cmd(AppCmd::SaveSelectedAsSnippet, Some(w), cx);
+                            v.dispatch_cmd(AppCmd::ToggleQuickPasteMode, Some(w), cx);
                         }),
                     )
-                    .child(SharedString::from(self.tr("Snippet").to_string())),
+                    .child(SharedString::from(self.tr("Open Full Window").to_string())),
             );
-        }
-
-        let age_label = self.format_age(clip.created_at);
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(self.s(8.0)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .px(px(self.s(8.0)))
-                            .py(px(self.s(2.0)))
-                            .rounded(px(4.0))
-                            .bg(rgb(badge_bg))
-                            .text_size(px(self.s(11.0)))
-                            .text_color(rgb(badge_fg))
-                            .child(SharedString::from(
-                                self.tr(clip.kind.label_key()).to_string(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(if is_image {
-                                format!(
-                                    "{}×{} PNG · {age_label}",
-                                    clip.image_width.unwrap_or(0),
-                                    clip.image_height.unwrap_or(0)
-                                )
-                            } else {
-                                format!(
-                                    "{age_label} · {} {}",
-                                    clip.char_count(),
-                                    self.tr("characters")
-                                )
-                            })),
-                    ),
-            )
-            .child(action_btns);
-
-        // Rich Preview Card (bounded prefix sanitize prevents 2 MiB per-frame stall)
-        let preview_card: Div = if let Some(parsed) = parse_color(&clip.text) {
-            let hex_val = parsed.hex.clone();
-            let rgb_val = parsed.rgb_label.clone();
-            let hsl_val = parsed.hsl_label.clone();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(self.s(10.0)))
-                .p(px(self.s(12.0)))
-                .rounded(px(8.0))
-                .bg(rgb(card_bg))
-                .border_1()
-                .border_color(rgb(border))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(self.s(76.0)))
-                        .rounded(px(6.0))
-                        .bg(rgb(parsed.rgb_u32))
-                        .border_1()
-                        .border_color(rgb(border)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(self.s(8.0)))
-                        .child(
-                            div()
-                                .id("copy-hex")
-                                .px(px(self.s(9.0)))
-                                .py(px(self.s(4.0)))
-                                .rounded(px(5.0))
-                                .bg(rgb(bg))
-                                .border_1()
-                                .border_color(rgb(border))
-                                .text_size(px(self.s(11.5)))
-                                .text_color(rgb(fg))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |v, _ev, _w, cx| {
-                                        v.copy_text_to_system(&hex_val, false, cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(SharedString::from(format!(
-                                    "{}: {}",
-                                    self.tr("Copy HEX"),
-                                    parsed.hex
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .id("copy-rgb")
-                                .px(px(self.s(9.0)))
-                                .py(px(self.s(4.0)))
-                                .rounded(px(5.0))
-                                .bg(rgb(bg))
-                                .border_1()
-                                .border_color(rgb(border))
-                                .text_size(px(self.s(11.5)))
-                                .text_color(rgb(fg))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |v, _ev, _w, cx| {
-                                        v.copy_text_to_system(&rgb_val, false, cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(SharedString::from(parsed.rgb_label)),
-                        )
-                        .child(
-                            div()
-                                .id("copy-hsl")
-                                .px(px(self.s(9.0)))
-                                .py(px(self.s(4.0)))
-                                .rounded(px(5.0))
-                                .bg(rgb(bg))
-                                .border_1()
-                                .border_color(rgb(border))
-                                .text_size(px(self.s(11.5)))
-                                .text_color(rgb(fg))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |v, _ev, _w, cx| {
-                                        v.copy_text_to_system(&hsl_val, false, cx);
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(SharedString::from(parsed.hsl_label)),
-                        ),
-                )
-        } else if is_image {
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .p(px(self.s(14.0)))
-                .rounded(px(8.0))
-                .bg(rgb(card_bg))
-                .border_1()
-                .border_color(rgb(border))
-                .min_h(px(self.s(130.0)));
-            if let Some(render_img) = self.decode_clip_image(&clip) {
-                card = card.child(
-                    img(ImageSource::Render(render_img))
-                        .w(px(self.s(260.0)))
-                        .h(px(self.s(150.0))),
-                );
-            } else {
-                card = card.child(
-                    img(clip_icon_image(ClipIcon::DemoThumb, 64, muted))
-                        .w(px(self.s(120.0)))
-                        .h(px(self.s(84.0))),
-                );
-            }
-            card
         } else {
-            let bounded = prefix_utf8_bytes(&clip.text, MAX_DISPLAY_SANITIZE_BYTES);
-            let safe = sanitize_display_text(bounded, true);
-            let mut lines_box = div()
-                .flex()
-                .flex_col()
-                .gap(px(self.s(3.0)))
-                .p(px(self.s(12.0)))
-                .rounded(px(8.0))
-                .bg(rgb(card_bg))
-                .border_1()
-                .border_color(rgb(border))
-                .min_h(px(self.s(86.0)));
-
-            for (i, line) in safe.lines().take(60).enumerate() {
-                if clip.kind == ClipKind::Code {
-                    lines_box = lines_box.child(
+            if clip.kind != ClipKind::Image {
+                right_actions = right_actions.child(
+                    div()
+                        .id("btn-edit")
+                        .px(px(self.s(9.0)))
+                        .py(px(self.s(6.0)))
+                        .rounded(px(6.0))
+                        .bg(rgb(pill_bg))
+                        .border_1()
+                        .border_color(rgb(border))
+                        .text_size(px(self.s(11.5)))
+                        .text_color(rgb(fg))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _ev, w, cx| {
+                                v.dispatch_cmd(AppCmd::EditSelected, Some(w), cx);
+                            }),
+                        )
+                        .child(SharedString::from(self.tr("Edit Text").to_string())),
+                );
+                if clip.snippet_title.is_none() {
+                    right_actions = right_actions.child(
                         div()
-                            .flex()
-                            .gap(px(self.s(10.0)))
-                            .text_size(px(self.s(12.0)))
-                            .child(
-                                div()
-                                    .w(px(self.s(18.0)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from((i + 1).to_string())),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_color(rgb(fg))
-                                    .child(SharedString::from(truncate_chars(line, 100))),
-                            ),
-                    );
-                } else {
-                    lines_box = lines_box.child(
-                        div()
-                            .text_size(px(self.s(12.5)))
+                            .id("btn-snippet")
+                            .px(px(self.s(9.0)))
+                            .py(px(self.s(6.0)))
+                            .rounded(px(6.0))
+                            .bg(rgb(pill_bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .text_size(px(self.s(11.5)))
                             .text_color(rgb(fg))
-                            .child(SharedString::from(truncate_chars(line, 110))),
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _ev, w, cx| {
+                                    v.dispatch_cmd(AppCmd::SaveSelectedAsSnippet, Some(w), cx);
+                                }),
+                            )
+                            .child(SharedString::from(self.tr("Snippet").to_string())),
                     );
                 }
             }
-            lines_box
-        };
-
-        let transforms_ops = [
-            QuickTransform::TrimWhitespace,
-            QuickTransform::Uppercase,
-            QuickTransform::Lowercase,
-            QuickTransform::FormatJson,
-            QuickTransform::UrlDecode,
-            QuickTransform::OneLine,
-        ];
-        let mut transform_row = div().flex().flex_wrap().gap(px(self.s(6.0)));
-        for (idx, op) in transforms_ops.into_iter().enumerate() {
-            let lbl = self.tr(op.label_key()).to_string();
-            transform_row = transform_row.child(
+            right_actions = right_actions.child(
                 div()
-                    .id(("qtr", idx))
+                    .id("btn-delete")
                     .px(px(self.s(9.0)))
-                    .py(px(self.s(4.0)))
-                    .rounded(px(5.0))
-                    .bg(rgb(card_bg))
+                    .py(px(self.s(6.0)))
+                    .rounded(px(6.0))
+                    .bg(rgb(pill_bg))
                     .border_1()
                     .border_color(rgb(border))
                     .text_size(px(self.s(11.5)))
-                    .text_color(rgb(fg))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, _ev, _w, cx| {
-                            v.apply_quick_transform(op, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child(SharedString::from(lbl)),
-            );
-        }
-
-        let line_unit = if clip.line_count() == 1 {
-            self.tr("line")
-        } else {
-            self.tr("lines")
-        };
-        let length_str = if is_image {
-            let kb = clip.image_bytes.unwrap_or(0) / 1024;
-            format!(
-                "{}×{} · {} KB",
-                clip.image_width.unwrap_or(0),
-                clip.image_height.unwrap_or(0),
-                kb.max(1)
-            )
-        } else {
-            format!(
-                "{} {} · {} {}",
-                clip.char_count(),
-                self.tr("characters"),
-                clip.line_count(),
-                line_unit
-            )
-        };
-        let collection_str = clip
-            .snippet_collection
-            .as_deref()
-            .and_then(|id| self.ws.collection_name(id))
-            .map(|n| self.tr(n).to_string())
-            .unwrap_or_else(|| self.tr("History").to_string());
-
-        let detail_rows: Vec<(&str, String)> = vec![
-            (
-                self.tr("Type"),
-                self.tr(clip.kind.detail_type_key()).to_string(),
-            ),
-            (
-                if is_image {
-                    self.tr("Dimensions")
-                } else {
-                    self.tr("Length")
-                },
-                length_str,
-            ),
-            (self.tr("Captured"), age_label),
-            (self.tr("Collection"), collection_str),
-        ];
-
-        let mut details_card = div()
-            .flex()
-            .flex_col()
-            .rounded(px(8.0))
-            .bg(rgb(card_bg))
-            .border_1()
-            .border_color(rgb(border));
-
-        for (i, (k, val)) in detail_rows.into_iter().enumerate() {
-            let mut r = div()
-                .flex()
-                .items_center()
-                .px(px(self.s(12.0)))
-                .py(px(self.s(7.0)))
-                .text_size(px(self.s(12.0)));
-            if i > 0 {
-                r = r.border_t_1().border_color(rgb(border));
-            }
-            details_card = details_card.child(
-                r.child(
-                    div()
-                        .w(px(self.s(110.0)))
-                        .text_color(rgb(muted))
-                        .child(SharedString::from(k.to_string())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(rgb(fg))
-                        .child(SharedString::from(val)),
-                ),
-            );
-        }
-
-        let mut body = div()
-            .id("inspector-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .p(px(self.s(16.0)))
-            .gap(px(self.s(14.0)))
-            .child(header)
-            .child(preview_card);
-
-        if !is_image {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(self.s(6.0)))
-                    .child(
-                        div()
-                            .text_size(px(self.s(10.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(self.tr("QUICK TRANSFORMS").to_string())),
-                    )
-                    .child(transform_row),
-            );
-        }
-
-        body = body.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(self.s(6.0)))
-                .child(
-                    div()
-                        .text_size(px(self.s(10.5)))
-                        .text_color(rgb(muted))
-                        .child(SharedString::from(self.tr("DETAILS").to_string())),
-                )
-                .child(details_card),
-        );
-
-        let mut footer = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(self.s(16.0)))
-            .py(px(self.s(10.0)))
-            .border_t_1()
-            .border_color(rgb(border))
-            .child(
-                div()
-                    .id("insp-delete")
-                    .text_size(px(self.s(12.0)))
-                    .text_color(rgb(0xD9383A))
+                    .text_color(rgb(danger))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -3193,73 +2688,243 @@ impl ClipboardView {
                     )
                     .child(SharedString::from(self.tr("Delete").to_string())),
             );
+        }
 
-        if !is_image {
-            footer = footer.child(
+        let action_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(self.s(8.0)))
+            .child(left_actions)
+            .child(right_actions);
+
+        pane.child(action_bar)
+    }
+
+    fn render_two_pane(&mut self, is_quick_paste: bool, cx: &mut Context<Self>) -> Div {
+        let dark = self.is_dark();
+        let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
+        let chrome_bg = if dark { 0x22252C } else { 0xF5F7FA };
+        let pill_bg = if dark { 0x2B303B } else { 0xFFFFFF };
+        let border = if dark { 0x333742 } else { 0xE2E5EC };
+        let fg = self.theme.panel_text;
+        let muted = lerp_rgb(fg, bg, 0.48);
+        let accent = self.accent_color();
+        let (sel_bg, tab_sel_fg) = self.sel_tint_colors();
+        let ok_green = if dark { 0x4ADE80 } else { 0x2E7D32 };
+        let warn_amber = if dark { 0xFBBF24 } else { 0xB45309 };
+
+        // 1. Frameless Spotlight Search Header (Mock-up #2)
+        let search_focused = is_quick_paste || self.focus_field == FocusField::Search;
+        let search_display = if self.search_query.is_empty() {
+            if search_focused && !is_quick_paste {
+                "|".to_string()
+            } else {
+                self.tr("Search clipboard & snippets…").to_string()
+            }
+        } else {
+            let clean = sanitize_display_text(&self.search_query, false);
+            if search_focused {
+                format!("{clean}|")
+            } else {
+                clean
+            }
+        };
+
+        let mut search_box = div()
+            .id("tb-search")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(self.s(10.0)))
+            .py(px(self.s(2.0)))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _ev, _w, cx| {
+                    v.focus_field = FocusField::Search;
+                    cx.notify();
+                }),
+            )
+            .child(
+                img(clip_icon_image(
+                    ClipIcon::Search,
+                    16,
+                    if search_focused { accent } else { muted },
+                ))
+                .w(px(self.s(16.0)))
+                .h(px(self.s(16.0)))
+                .flex_shrink_0(),
+            )
+            .child(
                 div()
-                    .id("insp-edit")
-                    .px(px(self.s(11.0)))
-                    .py(px(self.s(5.0)))
-                    .rounded(px(6.0))
-                    .bg(rgb(card_bg))
-                    .border_1()
-                    .border_color(rgb(border))
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(self.s(14.5)))
+                    .text_color(rgb(if self.search_query.is_empty() {
+                        muted
+                    } else {
+                        fg
+                    }))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(SharedString::from(search_display)),
+            );
+
+        if !self.search_query.is_empty() {
+            search_box = search_box.child(
+                div()
+                    .id("tb-search-clear")
+                    .px(px(self.s(6.0)))
+                    .py(px(self.s(2.0)))
+                    .rounded(px(4.0))
                     .text_size(px(self.s(12.0)))
-                    .text_color(rgb(fg))
+                    .text_color(rgb(muted))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|v, _ev, w, cx| {
-                            v.dispatch_cmd(AppCmd::EditSelected, Some(w), cx);
+                        cx.listener(|v, _ev, _w, cx| {
+                            v.search_query.clear();
+                            v.feed_scroll_offset = 0;
+                            v.ensure_valid_selection();
+                            cx.stop_propagation();
+                            cx.notify();
                         }),
                     )
-                    .child(SharedString::from(self.tr("Edit Text").to_string())),
+                    .child("×"),
             );
         }
 
-        div()
-            .flex_1()
-            .h_full()
-            .min_h_0()
-            .overflow_hidden()
+        let mut search_header = div()
             .flex()
-            .flex_col()
+            .items_center()
             .justify_between()
+            .gap(px(self.s(12.0)))
+            .px(px(self.s(16.0)))
+            .py(px(self.s(10.0)))
+            .bg(rgb(chrome_bg))
+            .border_b_1()
+            .border_color(rgb(border))
+            .child(search_box);
+
+        if !is_quick_paste {
+            let pause_lbl = if self.ws.privacy.paused {
+                self.tr("Resume")
+            } else {
+                self.tr("Pause")
+            };
+            let pause_icon = if self.ws.privacy.paused {
+                ClipIcon::Play
+            } else {
+                ClipIcon::Pause
+            };
+            search_header = search_header.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(self.s(8.0)))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("tb-pause")
+                            .flex()
+                            .items_center()
+                            .gap(px(self.s(5.0)))
+                            .px(px(self.s(10.0)))
+                            .py(px(self.s(5.0)))
+                            .rounded(px(6.0))
+                            .bg(rgb(pill_bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .text_size(px(self.s(12.0)))
+                            .text_color(rgb(fg))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _ev, w, cx| {
+                                    v.dispatch_cmd(AppCmd::TogglePause, Some(w), cx);
+                                }),
+                            )
+                            .child(
+                                img(clip_icon_image(pause_icon, 12, fg))
+                                    .w(px(self.s(12.0)))
+                                    .h(px(self.s(12.0))),
+                            )
+                            .child(SharedString::from(pause_lbl.to_string())),
+                    )
+                    .child(
+                        div()
+                            .id("tb-new-snippet")
+                            .px(px(self.s(12.0)))
+                            .py(px(self.s(5.0)))
+                            .rounded(px(6.0))
+                            .bg(rgb(accent))
+                            .text_size(px(self.s(12.0)))
+                            .text_color(rgb(0xFFFFFF))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _ev, w, cx| {
+                                    v.dispatch_cmd(AppCmd::NewSnippet, Some(w), cx);
+                                }),
+                            )
+                            .child(SharedString::from(self.tr("+ New Snippet").to_string())),
+                    ),
+            );
+        }
+
+        // 2. Clean Horizontal Underline Tab Bar (Mock-up #2)
+        let tabs: Vec<(SidebarFilter, &str)> = if is_quick_paste {
+            vec![
+                (SidebarFilter::All, self.tr("All")),
+                (SidebarFilter::Pinned, self.tr("Pinned")),
+                (SidebarFilter::Kind(ClipKind::Image), self.tr("Images")),
+                (SidebarFilter::Kind(ClipKind::Code), self.tr("Code")),
+                (SidebarFilter::Kind(ClipKind::Color), self.tr("Colors")),
+                (SidebarFilter::SnippetsAll, self.tr("Snippets")),
+            ]
+        } else {
+            vec![
+                (SidebarFilter::All, self.tr("All")),
+                (SidebarFilter::Pinned, self.tr("Pinned")),
+                (SidebarFilter::Kind(ClipKind::Text), self.tr("Text")),
+                (SidebarFilter::Kind(ClipKind::Image), self.tr("Images")),
+                (SidebarFilter::Kind(ClipKind::Link), self.tr("Links")),
+                (SidebarFilter::Kind(ClipKind::Code), self.tr("Code")),
+                (SidebarFilter::Kind(ClipKind::Color), self.tr("Colors")),
+                (SidebarFilter::SnippetsAll, self.tr("Snippets")),
+            ]
+        };
+
+        let in_snippets_tab = matches!(
+            self.filter,
+            SidebarFilter::SnippetsAll | SidebarFilter::Collection(_)
+        );
+
+        let mut tab_bar = div()
+            .flex()
+            .items_center()
+            .gap(px(self.s(16.0)))
+            .px(px(self.s(16.0)))
             .bg(rgb(bg))
-            .child(body)
-            .child(footer)
-    }
+            .border_b_1()
+            .border_color(rgb(border));
 
-    fn render_quick_paste(&mut self, cx: &mut Context<Self>) -> Div {
-        let dark = self.is_dark();
-        let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
-        let chrome_bg = if dark { 0x252830 } else { 0xF5F6F8 };
-        let border = if dark { 0x353942 } else { 0xD2D6DC };
-        let fg = self.theme.panel_text;
-        let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = self.accent_color();
-        let (_tab_sel_bg, tab_sel_fg) = self.sel_tint_colors();
-
-        let tabs = [
-            (SidebarFilter::All, self.tr("All")),
-            (SidebarFilter::Pinned, self.tr("Pinned")),
-            (SidebarFilter::Kind(ClipKind::Image), self.tr("Images")),
-            (SidebarFilter::Kind(ClipKind::Code), self.tr("Code")),
-            (SidebarFilter::Kind(ClipKind::Color), self.tr("Colors")),
-            (SidebarFilter::SnippetsAll, self.tr("Snippets")),
-        ];
-
-        let mut tab_bar = div().flex().items_center().gap(px(self.s(14.0)));
         for (i, (filt, lbl)) in tabs.into_iter().enumerate() {
-            let active = self.filter == filt;
+            let active = if filt == SidebarFilter::SnippetsAll {
+                in_snippets_tab
+            } else {
+                self.filter == filt
+            };
             tab_bar = tab_bar.child(
                 div()
-                    .id(("qp-tab", i))
+                    .id(("filter-tab", i))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(self.s(4.0)))
-                    .pt(px(self.s(2.0)))
+                    .gap(px(self.s(6.0)))
+                    .pt(px(self.s(8.0)))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -3273,20 +2938,116 @@ impl ClipboardView {
                     .child(
                         div()
                             .px(px(self.s(2.0)))
-                            .text_size(px(self.s(12.0)))
+                            .text_size(px(self.s(12.5)))
                             .text_color(rgb(if active { tab_sel_fg } else { muted }))
+                            .whitespace_nowrap()
                             .child(SharedString::from(lbl.to_string())),
                     )
                     .child(
                         div()
                             .w_full()
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(rgb(if active { accent } else { chrome_bg })),
+                            .h(px(2.5))
+                            .rounded(px(1.5))
+                            .bg(rgb(if active { accent } else { bg })),
                     ),
             );
         }
 
+        // Optional inline collection pill sub-bar when on Snippets tab in Main mode
+        let collection_bar: Option<Div> = if !is_quick_paste && in_snippets_tab {
+            let mut bar = div()
+                .flex()
+                .items_center()
+                .gap(px(self.s(6.0)))
+                .px(px(self.s(16.0)))
+                .py(px(self.s(6.0)))
+                .bg(rgb(chrome_bg))
+                .border_b_1()
+                .border_color(rgb(border));
+
+            let all_snip_active = self.filter == SidebarFilter::SnippetsAll;
+            bar = bar.child(
+                div()
+                    .id("col-pill-all")
+                    .px(px(self.s(9.0)))
+                    .py(px(self.s(3.0)))
+                    .rounded(px(12.0))
+                    .bg(rgb(if all_snip_active { sel_bg } else { pill_bg }))
+                    .border_1()
+                    .border_color(rgb(if all_snip_active { accent } else { border }))
+                    .text_size(px(self.s(11.5)))
+                    .text_color(rgb(if all_snip_active { tab_sel_fg } else { fg }))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _ev, _w, cx| {
+                            v.filter = SidebarFilter::SnippetsAll;
+                            v.feed_scroll_offset = 0;
+                            v.ensure_valid_selection();
+                            cx.notify();
+                        }),
+                    )
+                    .child(SharedString::from(self.tr("All Snippets").to_string())),
+            );
+
+            let cols = self.ws.collections.clone();
+            for (ci, col) in cols.into_iter().enumerate() {
+                let col_filt = SidebarFilter::Collection(col.id.clone());
+                let active = self.filter == col_filt;
+                let col_name = sanitize_display_text(&col.name, false);
+                let col_label = self.tr(&col_name).to_string();
+                bar = bar.child(
+                    div()
+                        .id(("col-pill", ci))
+                        .px(px(self.s(9.0)))
+                        .py(px(self.s(3.0)))
+                        .rounded(px(12.0))
+                        .bg(rgb(if active { sel_bg } else { pill_bg }))
+                        .border_1()
+                        .border_color(rgb(if active { accent } else { border }))
+                        .text_size(px(self.s(11.5)))
+                        .text_color(rgb(if active { tab_sel_fg } else { fg }))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |v, _ev, _w, cx| {
+                                v.filter = col_filt.clone();
+                                v.feed_scroll_offset = 0;
+                                v.ensure_valid_selection();
+                                cx.notify();
+                            }),
+                        )
+                        .child(SharedString::from(col_label)),
+                );
+            }
+
+            bar = bar.child(
+                div()
+                    .id("col-pill-add")
+                    .px(px(self.s(8.0)))
+                    .py(px(self.s(3.0)))
+                    .rounded(px(12.0))
+                    .bg(rgb(pill_bg))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .text_size(px(self.s(11.5)))
+                    .text_color(rgb(accent))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _ev, w, cx| {
+                            v.dispatch_cmd(AppCmd::AddCollection, Some(w), cx);
+                        }),
+                    )
+                    .child(SharedString::from(self.tr("+ Add Collection").to_string())),
+            );
+            Some(bar)
+        } else {
+            None
+        };
+
+        // 3. Padded Inset Left List (rounded cards, zero horizontal dividers, zero half-clipped row)
+        let visible_cap = self.visible_window_size();
         let all_clips: Vec<ClipEntry> = self
             .ws
             .filtered_clips(&self.filter, &self.search_query)
@@ -3295,21 +3056,26 @@ impl ClipboardView {
             .cloned()
             .collect();
         let total = all_clips.len();
-        let max_off = total.saturating_sub(QUICK_PASTE_VISIBLE_WINDOW);
+        let max_off = total.saturating_sub(visible_cap);
         if self.feed_scroll_offset > max_off {
             self.feed_scroll_offset = max_off;
         }
         let start = self.feed_scroll_offset;
-        let end = (start + QUICK_PASTE_VISIBLE_WINDOW).min(total);
+        let end = (start + visible_cap).min(total);
         let sel_id = self.selected_clip_id.clone();
 
+        let list_w = if is_quick_paste { 330.0 } else { 360.0 };
         let mut left_list = div()
-            .id("qp-feed-scroll")
-            .w(px(self.s(360.0)))
+            .id("clip-list-scroll")
+            .w(px(self.s(list_w)))
+            .flex_shrink_0()
             .h_full()
             .min_h_0()
             .flex()
             .flex_col()
+            .gap(px(self.s(3.0)))
+            .p(px(self.s(10.0)))
+            .bg(rgb(bg))
             .border_r_1()
             .border_color(rgb(border))
             .overflow_hidden()
@@ -3320,369 +3086,133 @@ impl ClipboardView {
                 };
                 if dy.is_finite() && dy.abs() > 0.05 {
                     let step = if dy > 0.0 { 1isize } else { -1isize };
+                    let cap = v.visible_window_size();
                     let count = v.visible_clip_ids().len();
-                    let max_scroll = count.saturating_sub(QUICK_PASTE_VISIBLE_WINDOW) as isize;
+                    let max_scroll = count.saturating_sub(cap) as isize;
                     v.feed_scroll_offset =
                         (v.feed_scroll_offset as isize + step).clamp(0, max_scroll) as usize;
                     cx.notify();
                 }
             }));
 
-        for (idx, clip) in all_clips[start..end].iter().enumerate() {
-            let abs_idx = start + idx;
-            let is_sel = sel_id.as_deref() == Some(clip.id.as_str());
-            let row = self.render_clip_row(abs_idx, clip, is_sel, Some(idx), cx);
-            left_list = left_list.child(row);
-        }
-
-        let sel = self.selected_clip().cloned();
-        let right_preview = if let Some(clip) = sel {
-            let card_bg = if dark { 0x252830 } else { 0xF8F9FB };
-            let is_image = clip.kind == ClipKind::Image;
-            let preview_inner: Div = if let Some(parsed) = parse_color(&clip.text) {
+        if total == 0 {
+            left_list = left_list.child(
                 div()
+                    .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(self.s(8.0)))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(self.s(64.0)))
-                            .rounded(px(6.0))
-                            .bg(rgb(parsed.rgb_u32))
-                            .border_1()
-                            .border_color(rgb(border)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(12.5)))
-                            .text_color(rgb(fg))
-                            .child(SharedString::from(format!(
-                                "{}  ·  {}",
-                                parsed.hex, parsed.rgb_label
-                            ))),
-                    )
-            } else if is_image {
-                let mut img_box = div()
-                    .flex()
                     .items_center()
                     .justify_center()
-                    .p(px(self.s(10.0)))
-                    .rounded(px(8.0))
-                    .bg(rgb(card_bg))
-                    .border_1()
-                    .border_color(rgb(border));
-                if let Some(render_img) = self.decode_clip_image(&clip) {
-                    img_box = img_box.child(
-                        img(ImageSource::Render(render_img))
-                            .w(px(self.s(220.0)))
-                            .h(px(self.s(130.0))),
-                    );
-                } else {
-                    img_box = img_box.child(
-                        img(clip_icon_image(ClipIcon::DemoThumb, 64, muted))
-                            .w(px(self.s(110.0)))
-                            .h(px(self.s(76.0))),
-                    );
-                }
-                img_box
-            } else if clip.kind == ClipKind::Code {
-                let bounded = prefix_utf8_bytes(&clip.text, 4096);
-                let safe = sanitize_display_text(bounded, true);
-                let mut code_box = div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap(px(self.s(3.0)))
-                    .p(px(self.s(12.0)))
-                    .rounded(px(8.0))
-                    .bg(rgb(card_bg))
-                    .border_1()
-                    .border_color(rgb(border));
-                for (ln, line) in safe.lines().take(14).enumerate() {
-                    code_box = code_box.child(
+                    .gap(px(self.s(6.0)))
+                    .p(px(self.s(16.0)))
+                    .child(
                         div()
-                            .flex()
-                            .gap(px(self.s(10.0)))
-                            .text_size(px(self.s(11.5)))
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .w(px(self.s(18.0)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from((ln + 1).to_string())),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(rgb(fg))
-                                    .child(SharedString::from(truncate_chars(line, 120))),
-                            ),
-                    );
-                }
-                code_box
-            } else {
-                let bounded = prefix_utf8_bytes(&clip.text, 4096);
-                let safe = sanitize_display_text(bounded, true);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .p(px(self.s(12.0)))
-                    .rounded(px(8.0))
-                    .bg(rgb(card_bg))
-                    .border_1()
-                    .border_color(rgb(border))
-                    .text_size(px(self.s(12.0)))
-                    .text_color(rgb(fg))
-                    .child(SharedString::from(truncate_chars(&safe, 720)))
-            };
-
-            let pin_txt = if clip.pinned {
-                self.tr("Unpin")
-            } else {
-                self.tr("Pin")
-            };
-
-            let age = self.format_age(clip.created_at);
-            let meta_line = if is_image {
-                format!(
-                    "{} · {}×{} · {age}",
-                    self.tr(clip.kind.label_key()),
-                    clip.image_width.unwrap_or(0),
-                    clip.image_height.unwrap_or(0),
-                )
-            } else {
-                format!(
-                    "{} · {} {} · {age}",
-                    self.tr(clip.kind.label_key()),
-                    clip.char_count(),
-                    self.tr("characters"),
-                )
-            };
-
-            let mut btns = div().flex().flex_wrap().gap(px(self.s(8.0))).child(
-                div()
-                    .id("qp-copy")
-                    .px(px(self.s(12.0)))
-                    .py(px(self.s(5.0)))
-                    .rounded(px(6.0))
-                    .bg(rgb(accent))
-                    .text_size(px(self.s(12.0)))
-                    .text_color(rgb(0xFFFFFF))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _ev, w, cx| {
-                            v.dispatch_cmd(AppCmd::CopySelected, Some(w), cx);
-                        }),
+                            .text_size(px(self.s(13.0)))
+                            .text_color(rgb(fg))
+                            .child(SharedString::from(
+                                self.tr("No clips match your filter.").to_string(),
+                            )),
                     )
-                    .child(SharedString::from(self.tr("Copy").to_string())),
+                    .child(
+                        div()
+                            .text_size(px(self.s(11.5)))
+                            .text_color(rgb(muted))
+                            .child(SharedString::from(
+                                self.tr(
+                                    "Copy text, links, code, colors, or images to build your clipboard history.",
+                                )
+                                .to_string(),
+                            )),
+                    ),
             );
-            if !is_image {
-                btns = btns.child(
-                    div()
-                        .id("qp-plain")
-                        .px(px(self.s(10.0)))
-                        .py(px(self.s(5.0)))
-                        .rounded(px(6.0))
-                        .bg(rgb(card_bg))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .text_size(px(self.s(12.0)))
-                        .text_color(rgb(fg))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|v, _ev, w, cx| {
-                                v.dispatch_cmd(AppCmd::CopySelectedPlain, Some(w), cx);
-                            }),
-                        )
-                        .child(SharedString::from(self.tr("Copy Plain").to_string())),
-                );
+        } else {
+            for (idx, clip) in all_clips[start..end].iter().enumerate() {
+                let abs_idx = start + idx;
+                let is_sel = sel_id.as_deref() == Some(clip.id.as_str());
+                let row = self.render_clip_row(abs_idx, clip, is_sel, idx, is_quick_paste, cx);
+                left_list = left_list.child(row);
             }
-            btns = btns
-                .child(
-                    div()
-                        .id("qp-pin")
-                        .px(px(self.s(10.0)))
-                        .py(px(self.s(5.0)))
-                        .rounded(px(6.0))
-                        .bg(rgb(card_bg))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .text_size(px(self.s(12.0)))
-                        .text_color(rgb(fg))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|v, _ev, w, cx| {
-                                v.dispatch_cmd(AppCmd::TogglePinSelected, Some(w), cx);
-                            }),
-                        )
-                        .child(SharedString::from(pin_txt.to_string())),
-                )
-                .child(
-                    div()
-                        .id("qp-full")
-                        .px(px(self.s(10.0)))
-                        .py(px(self.s(5.0)))
-                        .rounded(px(6.0))
-                        .bg(rgb(card_bg))
-                        .border_1()
-                        .border_color(rgb(border))
-                        .text_size(px(self.s(12.0)))
-                        .text_color(rgb(fg))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|v, _ev, w, cx| {
-                                v.dispatch_cmd(AppCmd::ToggleQuickPasteMode, Some(w), cx);
-                            }),
-                        )
-                        .child(SharedString::from(
-                            self.tr("Open Full Window").to_string(),
-                        )),
-                );
+        }
 
-            div()
-                .flex_1()
-                .h_full()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .p(px(self.s(16.0)))
-                .gap(px(self.s(12.0)))
-                .child(preview_inner)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(self.s(10.0)))
-                        .child(
-                            div()
-                                .text_size(px(self.s(11.5)))
-                                .text_color(rgb(muted))
-                                .child(SharedString::from(meta_line)),
-                        )
-                        .child(btns),
-                )
+        // 4. Right Preview Pane
+        let right_preview = self.render_preview_pane(is_quick_paste, cx);
+
+        // 5. Clean Bottom Footer Bar (keyboard + Alt+V paste hint + Privacy status)
+        let hint_key = if is_quick_paste {
+            "↑↓ Select  ·  1–6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close"
         } else {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(self.s(12.0)))
-                .text_color(rgb(muted))
-                .child(SharedString::from(
-                    self.tr("No clips match your filter.").to_string(),
-                ))
+            "↑↓ Select  ·  1–7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste"
+        };
+        let (priv_icon, priv_color, priv_label) = if self.ws.privacy.paused {
+            (ClipIcon::Pause, warn_amber, self.tr("Paused"))
+        } else if self.autostart_enabled {
+            (ClipIcon::Check, ok_green, self.tr("Background at boot"))
+        } else {
+            (ClipIcon::Check, ok_green, self.tr("Passwords excluded"))
         };
 
-        let search_placeholder = if self.search_query.is_empty() {
-            self.tr("Type to filter clipboard history…").to_string()
-        } else {
-            format!("{}|", sanitize_display_text(&self.search_query, false))
-        };
+        let mut priv_pill = div()
+            .id("footer-privacy")
+            .flex()
+            .items_center()
+            .gap(px(self.s(5.0)))
+            .flex_shrink_0()
+            .text_size(px(self.s(11.0)))
+            .text_color(rgb(muted))
+            .child(
+                img(clip_icon_image(priv_icon, 12, priv_color))
+                    .w(px(self.s(12.0)))
+                    .h(px(self.s(12.0)))
+                    .flex_shrink_0(),
+            )
+            .child(SharedString::from(priv_label.to_string()));
 
-        let mut footer = div()
+        if !is_quick_paste {
+            priv_pill = priv_pill.cursor_pointer().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|v, _ev, w, cx| {
+                    v.dispatch_cmd(AppCmd::OpenPrivacyModal, Some(w), cx);
+                }),
+            );
+        }
+
+        let footer = div()
             .flex()
             .items_center()
             .justify_between()
-            .px(px(self.s(14.0)))
-            .py(px(self.s(8.0)))
+            .gap(px(self.s(12.0)))
+            .px(px(self.s(16.0)))
+            .py(px(self.s(7.0)))
             .bg(rgb(chrome_bg))
             .border_t_1()
             .border_color(rgb(border))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .text_size(px(self.s(11.0)))
                     .text_color(rgb(muted))
-                    .child(SharedString::from(
-                        self.tr("Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close")
-                            .to_string(),
-                    )),
-            );
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(SharedString::from(self.tr(hint_key).to_string())),
+            )
+            .child(priv_pill);
 
-        if self.ws.privacy.exclude_passwords {
-            footer = footer.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(self.s(5.0)))
-                    .child(
-                        img(clip_icon_image(ClipIcon::Check, 12, 0x22A055))
-                            .w(px(self.s(12.0)))
-                            .h(px(self.s(12.0))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.0)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(
-                                self.tr("Passwords excluded").to_string(),
-                            )),
-                    ),
-            );
-        }
-
-        div()
+        let mut shell = div()
             .flex_1()
             .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .bg(rgb(bg))
-            .border_1()
-            .border_color(rgb(border))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(self.s(8.0)))
-                    .px(px(self.s(14.0)))
-                    .pt(px(self.s(12.0)))
-                    .pb(px(self.s(6.0)))
-                    .bg(rgb(chrome_bg))
-                    .border_b_1()
-                    .border_color(rgb(border))
-                    .child(
-                        div()
-                            .id("qp-search")
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(self.s(8.0)))
-                            .px(px(self.s(11.0)))
-                            .py(px(self.s(7.0)))
-                            .rounded(px(7.0))
-                            .bg(rgb(bg))
-                            .border_1()
-                            .border_color(rgb(accent))
-                            .child(
-                                img(clip_icon_image(ClipIcon::Search, 14, muted))
-                                    .w(px(self.s(14.0)))
-                                    .h(px(self.s(14.0))),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(self.s(13.0)))
-                                    .text_color(rgb(if self.search_query.is_empty() {
-                                        muted
-                                    } else {
-                                        fg
-                                    }))
-                                    .child(SharedString::from(search_placeholder)),
-                            ),
-                    )
-                    .child(tab_bar),
-            )
+            .child(search_header)
+            .child(tab_bar);
+
+        if let Some(col_bar) = collection_bar {
+            shell = shell.child(col_bar);
+        }
+
+        shell
             .child(
                 div()
                     .flex_1()
@@ -4629,7 +4159,7 @@ impl Render for ClipboardView {
         }
 
         if self.mode == WindowMode::QuickPaste {
-            let qp = self.render_quick_paste(cx);
+            let qp = self.render_two_pane(true, cx);
             let mut root_qp = div()
                 .id("clipboard-root-qp")
                 .track_focus(&self.focus_handle)
@@ -4644,14 +4174,6 @@ impl Render for ClipboardView {
             }
             return root_qp;
         }
-
-        let dark = self.is_dark();
-        let bg_chrome = if dark { 0x262930 } else { 0xEFEFF1 };
-        let border = if dark { 0x353942 } else { 0xD2D6DC };
-        let input_bg = if dark { 0x1A1C21 } else { 0xFFFFFF };
-        let fg = self.theme.panel_text;
-        let muted = lerp_rgb(fg, bg_chrome, 0.45);
-        let accent = self.accent_color();
 
         // 1. Native Haiku Menu Bar
         let entity = cx.entity().clone();
@@ -4688,146 +4210,8 @@ impl Render for ClipboardView {
             },
         );
 
-        // 2. Clean Apple x RenkuOS Toolbar (spacious search + Pause + New Snippet;
-        //    unified type filters live cleanly in the left sidebar)
-        let search_focused = self.focus_field == FocusField::Search;
-        let search_text = if self.search_query.is_empty() {
-            if search_focused {
-                "|".to_string()
-            } else {
-                self.tr("Search clipboard history…").to_string()
-            }
-        } else {
-            let clean = sanitize_display_text(&self.search_query, false);
-            if search_focused {
-                format!("{clean}|")
-            } else {
-                clean
-            }
-        };
-        let pause_lbl = if self.ws.privacy.paused {
-            self.tr("Resume")
-        } else {
-            self.tr("Pause")
-        };
-        let pause_icon = if self.ws.privacy.paused {
-            ClipIcon::Play
-        } else {
-            ClipIcon::Pause
-        };
-
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(self.s(10.0)))
-            .px(px(self.s(12.0)))
-            .py(px(self.s(8.0)))
-            .bg(rgb(bg_chrome))
-            .border_b_1()
-            .border_color(rgb(border))
-            .child(
-                div()
-                    .id("tb-search")
-                    .w(px(self.s(340.0)))
-                    .flex()
-                    .items_center()
-                    .gap(px(self.s(7.0)))
-                    .px(px(self.s(10.0)))
-                    .py(px(self.s(5.0)))
-                    .rounded(px(6.0))
-                    .bg(rgb(input_bg))
-                    .border_1()
-                    .border_color(rgb(if self.focus_field == FocusField::Search {
-                        accent
-                    } else {
-                        border
-                    }))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _ev, _w, cx| {
-                            v.focus_field = FocusField::Search;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        img(clip_icon_image(ClipIcon::Search, 13, muted))
-                            .w(px(self.s(13.0)))
-                            .h(px(self.s(13.0))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(self.s(12.0)))
-                            .text_color(rgb(if self.search_query.is_empty() && !search_focused {
-                                muted
-                            } else {
-                                fg
-                            }))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(SharedString::from(search_text)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(self.s(8.0)))
-                    .child(
-                        div()
-                            .id("tb-pause")
-                            .flex()
-                            .items_center()
-                            .gap(px(self.s(5.0)))
-                            .px(px(self.s(10.0)))
-                            .py(px(self.s(5.0)))
-                            .rounded(px(6.0))
-                            .bg(rgb(input_bg))
-                            .border_1()
-                            .border_color(rgb(border))
-                            .text_size(px(self.s(12.0)))
-                            .text_color(rgb(fg))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|v, _ev, w, cx| {
-                                    v.dispatch_cmd(AppCmd::TogglePause, Some(w), cx);
-                                }),
-                            )
-                            .child(
-                                img(clip_icon_image(pause_icon, 12, fg))
-                                    .w(px(self.s(12.0)))
-                                    .h(px(self.s(12.0))),
-                            )
-                            .child(SharedString::from(pause_lbl.to_string())),
-                    )
-                    .child(
-                        div()
-                            .id("tb-new-snippet")
-                            .px(px(self.s(12.0)))
-                            .py(px(self.s(5.0)))
-                            .rounded(px(6.0))
-                            .bg(rgb(accent))
-                            .text_size(px(self.s(12.0)))
-                            .text_color(rgb(0xFFFFFF))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|v, _ev, w, cx| {
-                                    v.dispatch_cmd(AppCmd::NewSnippet, Some(w), cx);
-                                }),
-                            )
-                            .child(SharedString::from(self.tr("+ New Snippet").to_string())),
-                    ),
-            );
-
-        // 3. 3-Pane Workspace Body
-        let sidebar = self.render_sidebar(cx);
-        let feed = self.render_feed(cx);
-        let inspector = self.render_inspector(cx);
+        // 2. Unified Apple x RenkuOS 2-Pane Workspace (Mock-up #2)
+        let body = self.render_two_pane(false, cx);
 
         let mut root = div()
             .id("clipboard-root")
@@ -4839,17 +4223,7 @@ impl Render for ClipboardView {
             .bg(rgb(self.theme.panel_bg))
             .on_key_down(cx.listener(Self::handle_key_down))
             .child(menu_bar)
-            .child(toolbar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .overflow_hidden()
-                    .child(sidebar)
-                    .child(feed)
-                    .child(inspector),
-            );
+            .child(body);
 
         // Native right-click contextual menu
         if let Some(ctx_menu) = self.context_menu.clone() {
@@ -4999,6 +4373,16 @@ mod tests {
         })
     }
 
+    fn mouse_double_click(button: MouseButton, x: f32, y: f32) -> PlatformInput {
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: Point::new(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        })
+    }
+
     fn key_down(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> PlatformInput {
         PlatformInput::KeyDown(KeyDownEvent {
             keystroke: Keystroke {
@@ -5038,8 +4422,8 @@ mod tests {
         let passed = Rc::new(Cell::new(false));
         let passed_app = passed.clone();
         let (w, h) = match mode {
-            WindowMode::Main => (1080.0, 660.0),
-            WindowMode::QuickPaste => (780.0, 476.0),
+            WindowMode::Main => (900.0, 590.0),
+            WindowMode::QuickPaste => (780.0, 500.0),
         };
 
         Application::with_platform(platform).run(move |cx| {
@@ -5115,8 +4499,8 @@ mod tests {
                 .unwrap();
             draw_win(cx, win);
 
-            // Clicking inside centered modal card (540, 330) must NOT dismiss it
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 540.0, 330.0));
+            // Clicking inside centered modal card (450, 295) must NOT dismiss it
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 450.0, 295.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(
@@ -5126,8 +4510,8 @@ mod tests {
                 );
             });
 
-            // Left-click at (250, 175): over clip row in feed AND outside modal card
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 250.0, 175.0));
+            // Left-click at (80, 210): over clip row in left list AND outside centered modal card
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 210.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, cx| {
                 assert_eq!(view.modal, ModalKind::None);
@@ -5141,7 +4525,7 @@ mod tests {
             });
             draw_win(cx, win);
 
-            dispatch_win(cx, win, mouse_down(MouseButton::Right, 250.0, 175.0));
+            dispatch_win(cx, win, mouse_down(MouseButton::Right, 80.0, 210.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, cx| {
                 assert_eq!(view.modal, ModalKind::None);
@@ -5153,7 +4537,7 @@ mod tests {
             });
             draw_win(cx, win);
 
-            dispatch_win(cx, win, mouse_down(MouseButton::Middle, 250.0, 175.0));
+            dispatch_win(cx, win, mouse_down(MouseButton::Middle, 80.0, 210.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.modal, ModalKind::None);
@@ -5561,7 +4945,7 @@ mod tests {
             let _ = cx.update_window(win, |_, window, _| {
                 let sz = window.bounds().size;
                 assert!(
-                    f32::from(sz.width) >= 1000.0 && f32::from(sz.height) >= 600.0,
+                    f32::from(sz.width) >= 880.0 && f32::from(sz.height) >= 570.0,
                     "Open Full Window must resize to Main dimensions, got {:?}",
                     sz
                 );
@@ -5665,30 +5049,39 @@ mod tests {
         let store = seed_workspace(&tmp, 5);
 
         run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
-            // Click toolbar search box (x=100, y=46) -> focuses Search
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 100.0, 46.0));
+            // Click frameless search header (x=150, y=45) -> focuses Search
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 150.0, 45.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.focus_field, FocusField::Search);
+                view.focus_field = FocusField::None;
             });
+            draw_win(cx, win);
 
-            // Click sidebar "Text" (sb-hist idx 2: x=80, y=190)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 190.0));
+            // Click underline tab "Text" (x=124, y=82)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 124.0, 82.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Text));
             });
 
-            // Click sidebar "Links" (sb-hist idx 4: x=80, y=252)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 252.0));
+            // Click underline tab "Links" (x=233, y=82)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 233.0, 82.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Link));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
 
-            // Click sidebar first snippet collection (sb-col idx 0: x=80, y=385)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 385.0));
+            // Click underline tab "Snippets" (x=403, y=82) -> opens inline collection pill bar
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 403.0, 82.0));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.filter, SidebarFilter::SnippetsAll);
+            });
+
+            // Click first collection pill in sub-bar (x=145, y=124)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 145.0, 124.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(
@@ -5697,24 +5090,24 @@ mod tests {
                 );
             });
 
-            // Click sidebar "All Clips" (x=80, y=120)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 120.0));
+            // Click underline tab "All" (x=25, y=82)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 25.0, 82.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::All);
                 assert_eq!(view.visible_clip_ids().len(), 5);
             });
 
-            // Click sidebar "Colors" (sb-hist idx 6: x=80, y=312)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 312.0));
+            // Click underline tab "Colors" (x=337, y=82)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 337.0, 82.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Color));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
 
-            // Click bottom-left Privacy status card (x=80, y=628) -> opens Privacy modal
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 628.0));
+            // Click bottom-right footer Privacy pill (x=820, y=576) -> opens Privacy modal
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 820.0, 576.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.modal, ModalKind::Privacy);
@@ -5722,26 +5115,37 @@ mod tests {
             });
             draw_win(cx, win);
 
-            // Back to All Clips (x=80, y=120)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 120.0));
+            // Back to All tab (x=25, y=82)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 25.0, 82.0));
             draw_win(cx, win);
 
-            // Click Inspector "Pin" button (insp-pin, top-right action bar around x=965, y=102)
+            // Double-click first clip row (x=150, y=132) -> copies clip & shows Alt+V paste toast!
+            dispatch_win(cx, win, mouse_double_click(MouseButton::Left, 150.0, 132.0));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(
+                    view.status_toast.as_deref(),
+                    Some("Copied — press Alt+V to paste"),
+                    "double-clicking a clip row must copy and show clear Alt+V paste toast"
+                );
+            });
+
+            // Click Preview "Pin" button (x=560, y=534)
             let before_pin = handle
                 .update(cx, |view, _, _| view.selected_clip().unwrap().pinned)
                 .unwrap();
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 965.0, 102.0));
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 560.0, 534.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_ne!(
                     view.selected_clip().unwrap().pinned,
                     before_pin,
-                    "clicking Inspector Pin button must toggle pin"
+                    "clicking Preview Pin button must toggle pin"
                 );
             });
 
-            // Click Inspector Footer "Delete" button (x=582, y=640) -> opens ConfirmAction
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 582.0, 640.0));
+            // Click Preview "Delete" button (x=855, y=534) -> opens ConfirmAction
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 855.0, 534.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert!(matches!(
@@ -5757,15 +5161,14 @@ mod tests {
             dispatch_win(cx, win, key_down("escape", None, Modifiers::default()));
             draw_win(cx, win);
 
-            // Click Inspector Footer "Edit Text" button (x=1030, y=640) -> opens EditText modal
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 1030.0, 640.0));
+            // Click Preview "Edit Text" button (x=714, y=534) -> opens EditText modal
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 714.0, 534.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert!(matches!(view.modal, ModalKind::EditText { .. }));
-                // Clear focus then click the EditText input box (x=540, y=310) to re-focus!
                 view.focus_field = FocusField::None;
             });
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 540.0, 310.0));
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 450.0, 275.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.focus_field, FocusField::EditClipText);
@@ -5773,8 +5176,8 @@ mod tests {
             });
             draw_win(cx, win);
 
-            // Click toolbar "+ New Snippet" button (x=1015, y=46) -> opens NewSnippet
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 1015.0, 46.0));
+            // Click header "+ New Snippet" button (x=835, y=45) -> opens NewSnippet
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 835.0, 45.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert!(matches!(
@@ -5788,17 +5191,32 @@ mod tests {
             });
             draw_win(cx, win);
 
-            // Open AddCollection modal, unfocus, click input box (x=540, y=325) -> re-focuses!
+            // Open AddCollection modal, unfocus, click input box (x=450, y=290) -> re-focuses!
             let _ = handle.update(cx, |view, _, cx| {
                 view.dispatch_cmd(AppCmd::AddCollection, None, cx);
                 view.focus_field = FocusField::None;
             });
             draw_win(cx, win);
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 540.0, 325.0));
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 450.0, 290.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.focus_field, FocusField::CollectionName);
                 view.close_modal();
+            });
+            draw_win(cx, win);
+
+            // Pressing digit '2' in Main mode when Search is unfocused quick-copies 2nd visible clip
+            let second_id = handle
+                .update(cx, |view, _, _| view.visible_clip_ids()[1].clone())
+                .unwrap();
+            dispatch_win(cx, win, key_down("2", Some("2"), Modifiers::default()));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.selected_clip_id.as_deref(), Some(second_id.as_str()));
+                assert_eq!(
+                    view.status_toast.as_deref(),
+                    Some("Copied — press Alt+V to paste")
+                );
             });
         });
 

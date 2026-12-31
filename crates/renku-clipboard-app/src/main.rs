@@ -18,6 +18,7 @@ use renku_clipboard_core::fs_util::{default_data_dir, validate_abs_path};
 use renku_clipboard_core::i18n::Catalog;
 use renku_clipboard_core::model::CLIPBOARD_APP_SIGNATURE;
 use renku_kit::HaikuTheme;
+use renku_window::WindowFlags;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -184,6 +185,7 @@ fn main() -> ExitCode {
         WindowMode::Main
     };
 
+    let platform_for_window = platform.clone();
     Application::with_platform(platform).run(move |cx| {
         let mut theme = match force_dark {
             Some(true) => HaikuTheme::dark(),
@@ -209,8 +211,8 @@ fn main() -> ExitCode {
         let max_h = (disp_h - 96.0).max(420.0);
 
         let (base_w, base_h) = match mode {
-            WindowMode::Main => (1040.0, 660.0),
-            WindowMode::QuickPaste => (780.0, 492.0),
+            WindowMode::Main => (900.0, 590.0),
+            WindowMode::QuickPaste => (780.0, 500.0),
         };
         let win_w = (base_w * ui_scale).round().min(max_w);
         let win_h = (base_h * ui_scale).round().min(max_h);
@@ -258,11 +260,32 @@ fn main() -> ExitCode {
             },
         };
 
-        cx.open_window(options, move |window, cx| {
-            window.set_rem_size(px(16.0 * ui_scale));
-            cx.new(|cx| ClipboardView::new(theme, catalog, cfg, window, cx))
-        })
-        .detach();
+        match mode {
+            WindowMode::QuickPaste => {
+                platform_for_window
+                    .open_window_with_flags(
+                        WindowFlags(
+                            WindowFlags::BORDERLESS.0
+                                | WindowFlags::FLOATING.0
+                                | WindowFlags::SHADOW.0,
+                        ),
+                        options,
+                        cx,
+                        move |window, cx| {
+                            window.set_rem_size(px(16.0 * ui_scale));
+                            cx.new(|cx| ClipboardView::new(theme, catalog, cfg, window, cx))
+                        },
+                    )
+                    .detach();
+            }
+            WindowMode::Main => {
+                cx.open_window(options, move |window, cx| {
+                    window.set_rem_size(px(16.0 * ui_scale));
+                    cx.new(|cx| ClipboardView::new(theme, catalog, cfg, window, cx))
+                })
+                .detach();
+            }
+        }
     });
 
     ExitCode::SUCCESS
