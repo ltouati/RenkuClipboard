@@ -3140,9 +3140,9 @@ impl ClipboardView {
 
         // 5. Clean Bottom Footer Bar (keyboard + Alt+V paste hint + Privacy status)
         let hint_key = if is_quick_paste {
-            "↑↓ Select  ·  1–6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close"
+            "Up/Down Select  ·  1-6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close"
         } else {
-            "↑↓ Select  ·  1–7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste"
+            "Up/Down Select  ·  1-7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste"
         };
         let (priv_icon, priv_color, priv_label) = if self.ws.privacy.paused {
             (ClipIcon::Pause, warn_amber, self.tr("Paused"))
