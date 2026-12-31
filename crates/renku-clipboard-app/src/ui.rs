@@ -5,6 +5,10 @@
 //! - `WindowMode::Main`: 3-pane Clipboard History & Snippets Manager
 //! - `WindowMode::QuickPaste`: Compact `Alt+Shift+V` floating picker
 
+use crate::daemon::{
+    default_boot_launch_dir, is_autostart_enabled_in, resolve_daemon_binary,
+    set_background_capture_in,
+};
 use crate::icons::{ClipIcon, clip_icon_image};
 use crate::shortcuts::install_clipboard_shortcuts;
 use gpui::{
@@ -125,6 +129,7 @@ enum AppCmd {
     SaveSelectedAsSnippet,
     DeleteSelected,
     TogglePause,
+    ToggleBackgroundAutostart,
     ClearUnpinned,
     ClearAll,
     OpenPrivacyModal,
@@ -218,6 +223,8 @@ pub struct ClipboardView {
     evicted_images: Vec<Arc<RenderImage>>,
     now_secs: u64,
     poller_started: bool,
+    launch_dir: PathBuf,
+    autostart_enabled: bool,
 }
 
 fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -244,6 +251,12 @@ impl ClipboardView {
         let data_dir = cfg.data_dir.unwrap_or_else(default_data_dir);
         let store = ClipboardStore::new(data_dir);
         let now_secs = now_unix_secs();
+        let launch_dir = default_boot_launch_dir();
+        let autostart_enabled = if cfg.demo_mode {
+            false
+        } else {
+            is_autostart_enabled_in(&launch_dir)
+        };
 
         let (ws, stamp) = if cfg.demo_mode {
             (ClipboardWorkspace::demo(now_secs), None)
@@ -284,6 +297,8 @@ impl ClipboardView {
             evicted_images: Vec::new(),
             now_secs,
             poller_started: false,
+            launch_dir,
+            autostart_enabled,
         };
 
         let visible = view.visible_clip_ids();
@@ -477,6 +492,36 @@ impl ClipboardView {
             self.last_history_stamp = self.store.history_stamp();
         }
         self.prune_image_cache();
+    }
+
+    fn toggle_background_autostart(&mut self, cx: &mut Context<Self>) {
+        let next = !self.autostart_enabled;
+        if self.demo_mode {
+            self.autostart_enabled = next;
+            self.rebuild_menus();
+            cx.notify();
+            return;
+        }
+        let bin = resolve_daemon_binary();
+        let manage_proc = cfg!(target_os = "haiku") && !cfg!(test);
+        match set_background_capture_in(
+            &self.launch_dir,
+            &bin,
+            self.store.data_dir(),
+            false,
+            next,
+            manage_proc,
+        ) {
+            Ok(msg) => {
+                self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
+                self.status_toast = Some(msg);
+            }
+            Err(e) => {
+                self.status_toast = Some(e);
+            }
+        }
+        self.rebuild_menus();
+        cx.notify();
     }
 
     fn poll_system_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -690,6 +735,11 @@ impl ClipboardView {
         } else {
             self.tr("Pause Capture")
         };
+        let autostart_label = if self.autostart_enabled {
+            self.tr("Disable Background Capture at Boot")
+        } else {
+            self.tr("Enable Background Capture at Boot")
+        };
 
         let file_items = vec![
             MenuItem::action(self.tr("New Snippet…")).with_shortcut("Alt+N"),
@@ -774,6 +824,7 @@ impl ClipboardView {
 
         let privacy_items = vec![
             MenuItem::action(pause_label),
+            MenuItem::action(autostart_label),
             MenuItem::action(self.tr("Privacy & Retention")),
             MenuItem::Separator,
             MenuItem::action(self.tr("Clear Unpinned History")),
@@ -781,6 +832,7 @@ impl ClipboardView {
         ];
         let privacy_cmds = vec![
             Some(AppCmd::TogglePause),
+            Some(AppCmd::ToggleBackgroundAutostart),
             Some(AppCmd::OpenPrivacyModal),
             None,
             Some(AppCmd::ClearUnpinned),
@@ -998,7 +1050,14 @@ impl ClipboardView {
                 };
                 self.focus_field = FocusField::None;
             }
+            AppCmd::ToggleBackgroundAutostart => {
+                self.toggle_background_autostart(cx);
+                return;
+            }
             AppCmd::OpenPrivacyModal => {
+                if !self.demo_mode {
+                    self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
+                }
                 self.modal = ModalKind::Privacy;
                 self.focus_field = FocusField::None;
             }
@@ -1163,7 +1222,7 @@ impl ClipboardView {
         let snippets = self.ws.clips.iter().filter(|c| c.is_snippet()).count();
         let selected = self.selected_clip_id.as_deref().unwrap_or("");
         format!(
-            "mode={mode_str}\nmodal={modal_str}\nclips={}\nvisible={visible}\npinned={}\nsnippets={snippets}\ncollections={}\nselected={selected}\nsearch={}\nexclude_passwords={}\nretention_days={}\npaused={}\npoller={}\n",
+            "mode={mode_str}\nmodal={modal_str}\nclips={}\nvisible={visible}\npinned={}\nsnippets={snippets}\ncollections={}\nselected={selected}\nsearch={}\nexclude_passwords={}\nretention_days={}\npaused={}\npoller={}\nautostart={}\n",
             self.ws.clips.len(),
             self.ws.count_pinned(),
             self.ws.collections.len(),
@@ -1172,6 +1231,7 @@ impl ClipboardView {
             self.ws.privacy.retention_days,
             self.ws.privacy.paused,
             self.poller_started,
+            self.autostart_enabled,
         )
     }
 
@@ -1284,6 +1344,9 @@ impl ClipboardView {
                         self.ws.privacy.exclude_passwords = !self.ws.privacy.exclude_passwords;
                         self.persist_ws();
                         cx.notify();
+                    }
+                    "toggle-autostart" => {
+                        self.toggle_background_autostart(cx);
                     }
                     "focus-search" => self.dispatch_cmd(AppCmd::FocusSearch, window, cx),
                     "clear-search" => {
@@ -4084,6 +4147,7 @@ impl ClipboardView {
             }
             ModalKind::Privacy => {
                 let excl = self.ws.privacy.exclude_passwords;
+                let autostart = self.autostart_enabled;
                 let days = self.ws.privacy.retention_days;
                 let mut ret_row = div().flex().gap(px(self.s(8.0)));
                 for (d, lbl_key) in [(7u32, "7 days"), (30, "30 days"), (90, "90 days")] {
@@ -4169,6 +4233,62 @@ impl ClipboardView {
                                         self.tr("Exclude passwords and secrets automatically")
                                             .to_string(),
                                     )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("priv-toggle-autostart")
+                            .flex()
+                            .items_start()
+                            .gap(px(self.s(10.0)))
+                            .p(px(self.s(10.0)))
+                            .rounded(px(6.0))
+                            .bg(rgb(input_bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _ev, _w, cx| {
+                                    v.toggle_background_autostart(cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(self.s(2.0)))
+                                    .w(px(self.s(14.0)))
+                                    .h(px(self.s(14.0)))
+                                    .rounded(px(3.0))
+                                    .bg(rgb(if autostart { accent } else { card_bg }))
+                                    .border_1()
+                                    .border_color(rgb(if autostart { accent } else { border })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(self.s(2.0)))
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(12.0)))
+                                            .text_color(rgb(fg))
+                                            .child(SharedString::from(
+                                                self.tr("Capture clipboard in background at boot")
+                                                    .to_string(),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(11.0)))
+                                            .text_color(rgb(muted))
+                                            .child(SharedString::from(
+                                                self.tr(
+                                                    "Records every copy automatically at boot, even when Clipboard is closed.",
+                                                )
+                                                .to_string(),
+                                            )),
+                                    ),
                             ),
                     )
                     .child(
@@ -5516,6 +5636,51 @@ mod tests {
         });
 
         assert_eq!(store.load().unwrap().clips.len(), 5);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn privacy_modal_and_menu_toggle_background_autostart_at_boot() {
+        let tmp = std::env::temp_dir().join(format!(
+            "renku_clip_ui_autostart_{}_{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let launch_dir = tmp.join("boot_launch");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let launch_dir_c = launch_dir.clone();
+
+        run_headless_ui(WindowMode::Main, data_dir, move |handle, win, cx| {
+            let _ = handle.update(cx, |view, _, cx| {
+                view.launch_dir = launch_dir_c.clone();
+                view.autostart_enabled = is_autostart_enabled_in(&view.launch_dir);
+                view.rebuild_menus();
+
+                assert!(!view.autostart_enabled);
+                assert!(view.format_e2e_marker().contains("autostart=false"));
+
+                // Open Privacy modal and toggle ON via AppCmd
+                view.dispatch_cmd(AppCmd::OpenPrivacyModal, None, cx);
+                assert_eq!(view.modal, ModalKind::Privacy);
+                view.dispatch_cmd(AppCmd::ToggleBackgroundAutostart, None, cx);
+                assert!(view.autostart_enabled);
+                assert!(is_autostart_enabled_in(&view.launch_dir));
+                assert!(view.format_e2e_marker().contains("autostart=true"));
+            });
+            draw_win(cx, win);
+
+            // Toggle OFF via scripted E2E command and re-render Privacy modal
+            let _ = handle.update(cx, |view, _, cx| {
+                view.run_e2e_action(E2eAction::Cmd("toggle-autostart".to_string()), None, cx);
+                assert!(!view.autostart_enabled);
+                assert!(!is_autostart_enabled_in(&view.launch_dir));
+                assert!(view.format_e2e_marker().contains("autostart=false"));
+            });
+            draw_win(cx, win);
+        });
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

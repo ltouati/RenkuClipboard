@@ -5,6 +5,10 @@
 //! `transform`, `pin`, `delete`, `clear`, `snippet-add`, `collection-add`,
 //! `pause`, `resume`, `status`).
 
+use crate::daemon::{
+    autostart_script_path_in, default_boot_launch_dir, is_autostart_enabled_in, is_daemon_running,
+    run_watch_daemon,
+};
 use renku_clipboard_core::fs_util::{
     default_data_dir, now_unix_secs, read_file_capped, sanitize_display_text, validate_abs_path,
 };
@@ -32,6 +36,8 @@ pub fn is_cli_subcommand(arg: &str) -> bool {
             | "pause"
             | "resume"
             | "status"
+            | "watch-daemon"
+            | "autostart-status"
     )
 }
 
@@ -48,6 +54,8 @@ GUI Options:
   --dark / --light          Force Dark or Light theme
   --locale <locale>         Override UI locale (en, fr, de, es, ja)
   --install-shortcuts       Register Alt+Shift+V global shortcut in shortcuts_settings
+  --install-autostart       Enable background clipboard capture at boot (and start watcher)
+  --uninstall-autostart     Disable background clipboard capture at boot (and stop watcher)
   --headless-frames <N>     Render N frames headlessly for verification
 
 CLI Commands:
@@ -63,6 +71,8 @@ CLI Commands:
   pause           [--data-dir <DIR>]
   resume          [--data-dir <DIR>]
   status          [--data-dir <DIR>] [--json]
+  watch-daemon    [--data-dir <DIR>] [--max-secs <N>]
+  autostart-status [--data-dir <DIR>] [--json]
   -h, --help                Show this help message"
     );
 }
@@ -388,8 +398,12 @@ pub fn run_cli(cmd: &str, args: &[String]) -> Result<(), String> {
         }
         "status" => {
             let p = ParsedArgs::parse(args, &["--data-dir"], &["--json"])?;
-            let store = ClipboardStore::new(resolve_data_dir(&p)?);
+            let data_dir = resolve_data_dir(&p)?;
+            let store = ClipboardStore::new(data_dir.clone());
             let ws = store.load()?;
+            let launch_dir = default_boot_launch_dir();
+            let autostart_enabled = is_autostart_enabled_in(&launch_dir);
+            let daemon_running = is_daemon_running(&data_dir);
             if p.has("--json") {
                 println!(
                     "{}",
@@ -399,7 +413,9 @@ pub fn run_cli(cmd: &str, args: &[String]) -> Result<(), String> {
                         "retention_days": ws.privacy.retention_days,
                         "total_clips": ws.clips.len(),
                         "pinned": ws.count_pinned(),
-                        "collections": ws.collections.len()
+                        "collections": ws.collections.len(),
+                        "autostart_enabled": autostart_enabled,
+                        "daemon_running": daemon_running
                     })
                 );
             } else {
@@ -409,10 +425,52 @@ pub fn run_cli(cmd: &str, args: &[String]) -> Result<(), String> {
                     "Capturing"
                 };
                 println!(
-                    "{state} ({} clips, {} pinned, passwords excluded: {})",
+                    "{state} ({} clips, {} pinned, passwords excluded: {}, background at boot: {}, daemon running: {})",
                     ws.clips.len(),
                     ws.count_pinned(),
-                    ws.privacy.exclude_passwords
+                    ws.privacy.exclude_passwords,
+                    autostart_enabled,
+                    daemon_running
+                );
+            }
+            Ok(())
+        }
+        "watch-daemon" => {
+            let p = ParsedArgs::parse(args, &["--data-dir", "--max-secs"], &[])?;
+            let data_dir = resolve_data_dir(&p)?;
+            let max_dur = match p.val("--max-secs") {
+                Some(raw) => {
+                    let secs = raw
+                        .parse::<u64>()
+                        .map_err(|_| format!("invalid --max-secs '{raw}'"))?;
+                    Some(std::time::Duration::from_secs(secs))
+                }
+                None => None,
+            };
+            run_watch_daemon(&data_dir, max_dur)
+        }
+        "autostart-status" => {
+            let p = ParsedArgs::parse(args, &["--data-dir"], &["--json"])?;
+            let data_dir = resolve_data_dir(&p)?;
+            let launch_dir = default_boot_launch_dir();
+            let enabled = is_autostart_enabled_in(&launch_dir);
+            let running = is_daemon_running(&data_dir);
+            let script_path = autostart_script_path_in(&launch_dir);
+            if p.has("--json") {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "autostart_enabled": enabled,
+                        "daemon_running": running,
+                        "script_path": script_path.to_string_lossy()
+                    })
+                );
+            } else {
+                println!(
+                    "Background capture at boot: {} (daemon running: {}, script: {})",
+                    if enabled { "enabled" } else { "disabled" },
+                    running,
+                    script_path.display()
                 );
             }
             Ok(())

@@ -6,9 +6,12 @@
 use gpui::{AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_renku::RenkuPlatform;
 use renku_clipboard_app::cli::{is_cli_subcommand, print_help, run_cli};
+use renku_clipboard_app::daemon::{
+    default_boot_launch_dir, resolve_daemon_binary, set_background_capture_in,
+};
 use renku_clipboard_app::shortcuts::install_clipboard_shortcuts;
 use renku_clipboard_app::ui::{ClipboardLaunchConfig, ClipboardView, WindowMode};
-use renku_clipboard_core::fs_util::validate_abs_path;
+use renku_clipboard_core::fs_util::{default_data_dir, validate_abs_path};
 use renku_clipboard_core::i18n::Catalog;
 use renku_clipboard_core::model::CLIPBOARD_APP_SIGNATURE;
 use renku_kit::HaikuTheme;
@@ -40,6 +43,8 @@ fn main() -> ExitCode {
     let mut demo_mode = false;
     let mut quick_paste = false;
     let mut do_install_shortcuts = false;
+    let mut do_install_autostart = false;
+    let mut do_uninstall_autostart = false;
     let mut headless_frames: Option<u32> = None;
 
     let mut i = 0;
@@ -50,6 +55,8 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--install-shortcuts" => do_install_shortcuts = true,
+            "--install-autostart" => do_install_autostart = true,
+            "--uninstall-autostart" => do_uninstall_autostart = true,
             "--quick-paste" => quick_paste = true,
             "--dark" => force_dark = Some(true),
             "--light" => force_dark = Some(false),
@@ -116,6 +123,31 @@ fn main() -> ExitCode {
                 for m in msgs {
                     println!("{m}");
                 }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("[ERROR] {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    if do_install_autostart || do_uninstall_autostart {
+        let launch_dir = default_boot_launch_dir();
+        let bin = resolve_daemon_binary();
+        let explicit_dir = data_dir.is_some();
+        let resolved_dir = data_dir.unwrap_or_else(default_data_dir);
+        let enable = do_install_autostart && !do_uninstall_autostart;
+        return match set_background_capture_in(
+            &launch_dir,
+            &bin,
+            &resolved_dir,
+            explicit_dir,
+            enable,
+            cfg!(target_os = "haiku"),
+        ) {
+            Ok(msg) => {
+                println!("{msg}");
                 ExitCode::SUCCESS
             }
             Err(e) => {

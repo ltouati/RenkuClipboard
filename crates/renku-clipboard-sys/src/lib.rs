@@ -53,6 +53,12 @@ mod sys {
             required_mods: u32,
             forbidden_mods: u32,
         ) -> i32;
+        pub fn renku_clipboard_sys_watch_create() -> *mut std::ffi::c_void;
+        pub fn renku_clipboard_sys_watch_wait(
+            handle: *mut std::ffi::c_void,
+            timeout_ms: u32,
+        ) -> i32;
+        pub fn renku_clipboard_sys_watch_destroy(handle: *mut std::ffi::c_void);
     }
 }
 
@@ -243,6 +249,62 @@ pub fn install_global_shortcut(
     }
 }
 
+/// Event-driven native Haiku `BClipboard::StartWatching` watcher handle.
+/// Wakes with near-zero CPU on `B_CLIPBOARD_CHANGED` notifications.
+pub struct ClipboardWatcher {
+    #[cfg(target_os = "haiku")]
+    handle: *mut std::ffi::c_void,
+}
+
+impl ClipboardWatcher {
+    /// Starts watching Haiku's system clipboard via `BClipboard::StartWatching`.
+    /// Returns `None` on non-Haiku hosts or if `registrar` is unavailable.
+    pub fn start() -> Option<Self> {
+        #[cfg(target_os = "haiku")]
+        {
+            // SAFETY: creates an opaque watcher handle; null on failure.
+            let handle = unsafe { sys::renku_clipboard_sys_watch_create() };
+            if handle.is_null() {
+                None
+            } else {
+                Some(Self { handle })
+            }
+        }
+        #[cfg(not(target_os = "haiku"))]
+        {
+            None
+        }
+    }
+
+    /// Waits up to `timeout_ms` for a `B_CLIPBOARD_CHANGED` event.
+    /// Returns `true` if a clipboard change notification arrived.
+    pub fn wait_for_change(&self, timeout_ms: u32) -> bool {
+        #[cfg(target_os = "haiku")]
+        {
+            // SAFETY: `self.handle` is non-null and valid until `Drop`.
+            unsafe { sys::renku_clipboard_sys_watch_wait(self.handle, timeout_ms) == 1 }
+        }
+        #[cfg(not(target_os = "haiku"))]
+        {
+            let _ = timeout_ms;
+            false
+        }
+    }
+}
+
+impl Drop for ClipboardWatcher {
+    fn drop(&mut self) {
+        #[cfg(target_os = "haiku")]
+        {
+            if !self.handle.is_null() {
+                // SAFETY: `self.handle` is owned exclusively by `self` and destroyed once.
+                unsafe { sys::renku_clipboard_sys_watch_destroy(self.handle) };
+                self.handle = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +313,7 @@ mod tests {
     fn host_stubs_handle_bounds_safely() {
         assert_eq!(clipboard_system_count(), None);
         assert_eq!(clipboard_read(), None);
+        assert!(ClipboardWatcher::start().is_none());
         assert!(!clipboard_write_text("hello"));
         assert!(!clipboard_write_png(&[]));
         let huge = "x".repeat(MAX_TEXT_BYTES + 1);

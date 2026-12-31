@@ -121,3 +121,7 @@ This clip will be permanently removed.	Modal		Dieser Eintrag wird dauerhaft entf
 All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		Alle ungehefteten Einträge werden dauerhaft entfernt. Angeheftete Einträge und Schnipsel bleiben erhalten.
 All clips, including pinned items and snippets, will be permanently removed.	Modal		Alle Einträge, einschließlich angehefteter Einträge und Schnipsel, werden dauerhaft entfernt.
 Clear	Modal		Leeren
+Enable Background Capture at Boot	Menu		Hintergrund-Aufzeichnung beim Start aktivieren
+Disable Background Capture at Boot	Menu		Hintergrund-Aufzeichnung beim Start deaktivieren
+Capture clipboard in background at boot	Modal		Zwischenablage beim Start im Hintergrund aufzeichnen
+Records every copy automatically at boot, even when Clipboard is closed.	Modal		Speichert jede Kopie automatisch beim Start, auch wenn Zwischenablage geschlossen ist.

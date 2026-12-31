@@ -121,3 +121,7 @@ This clip will be permanently removed.	Modal		This clip will be permanently remo
 All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		All unpinned clips will be permanently removed. Pinned items and snippets will be kept.
 All clips, including pinned items and snippets, will be permanently removed.	Modal		All clips, including pinned items and snippets, will be permanently removed.
 Clear	Modal		Clear
+Enable Background Capture at Boot	Menu		Enable Background Capture at Boot
+Disable Background Capture at Boot	Menu		Disable Background Capture at Boot
+Capture clipboard in background at boot	Modal		Capture clipboard in background at boot
+Records every copy automatically at boot, even when Clipboard is closed.	Modal		Records every copy automatically at boot, even when Clipboard is closed.

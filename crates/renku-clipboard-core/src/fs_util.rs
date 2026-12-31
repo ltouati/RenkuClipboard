@@ -111,6 +111,30 @@ pub fn acquire_dir_lock(dir: &Path, lock_name: &str) -> Result<DirLockGuard, Str
     Ok(DirLockGuard { _file: file })
 }
 
+/// Non-blocking exclusive advisory file lock (`try_lock`). Returns `Ok(None)`
+/// if another live process currently holds the lock.
+pub fn try_acquire_dir_lock(dir: &Path, lock_name: &str) -> Result<Option<DirLockGuard>, String> {
+    ensure_private_dir(dir)?;
+    let lock_path = dir.join(lock_name);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open lock {}: {e}", lock_path.display()))?;
+    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    match file.try_lock() {
+        Ok(()) => Ok(Some(DirLockGuard { _file: file })),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(format!("failed to try_lock {}: {e}", lock_path.display()))
+        }
+    }
+}
+
 /// Reads a regular non-symlink file capped at `max_bytes`.
 pub fn read_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     match read_file_capped_opt(path, max_bytes)? {
@@ -164,6 +188,14 @@ pub fn is_regular_file_nofollow(path: &Path) -> bool {
 
 /// Atomically writes `data` to `path` with `0o600` permissions using `O_EXCL | O_NOFOLLOW`.
 pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+    atomic_write_private_mode(path, data, 0o600)
+}
+
+/// Atomically writes `data` to `path` with explicit owner-only Unix `mode`
+/// (e.g. `0o600` for data files, `0o700` for boot launch scripts) using
+/// `O_EXCL | O_NOFOLLOW` and `fsync`.
+pub fn atomic_write_private_mode(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
+    let safe_mode = mode & 0o700;
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
@@ -188,7 +220,7 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         match OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(safe_mode)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&tmp)
         {
@@ -204,7 +236,7 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         chosen.ok_or_else(|| "could not allocate unique temp file".to_string())?;
 
     let write_res = (|| -> Result<(), String> {
-        file.set_permissions(fs::Permissions::from_mode(0o600))
+        file.set_permissions(fs::Permissions::from_mode(safe_mode))
             .map_err(|e| format!("failed to chmod temp file: {e}"))?;
         file.write_all(data)
             .map_err(|e| format!("failed to write temp file: {e}"))?;

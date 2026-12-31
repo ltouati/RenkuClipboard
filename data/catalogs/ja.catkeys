@@ -121,3 +121,7 @@ This clip will be permanently removed.	Modal		このクリップは完全に削�
 All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		ピン留めされていないクリップはすべて完全に削除されます。ピン留め項目とスニペットは保持されます。
 All clips, including pinned items and snippets, will be permanently removed.	Modal		ピン留め項目やスニペットを含め、すべてのクリップが完全に削除されます。
 Clear	Modal		消去
+Enable Background Capture at Boot	Menu		起動時のバックグラウンド記録を有効にする
+Disable Background Capture at Boot	Menu		起動時のバックグラウンド記録を無効にする
+Capture clipboard in background at boot	Modal		起動時にバックグラウンドでクリップボードを記録
+Records every copy automatically at boot, even when Clipboard is closed.	Modal		クリップボードが閉じていても起動時からすべてのコピーを自動記録します。

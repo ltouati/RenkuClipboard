@@ -4,9 +4,11 @@
 #include <Application.h>
 #include <Clipboard.h>
 #include <InterfaceDefs.h>
+#include <Looper.h>
 #include <Message.h>
 #include <OS.h>
 #include <Roster.h>
+#include <atomic>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -280,6 +282,44 @@ spec_matches_key_and_mods(const BMessage& spec, uint32_t key_code, uint32_t requ
     return false;
 }
 
+struct ClipboardWatchSignal {
+    sem_id sem = -1;
+    std::atomic<bool> changed{false};
+};
+
+class ClipboardWatchLooper : public BLooper {
+public:
+    explicit ClipboardWatchLooper(ClipboardWatchSignal* signal)
+        : BLooper("renku_clipboard_watch")
+        , fSignal(signal)
+    {
+    }
+
+    void MessageReceived(BMessage* message) override
+    {
+        if (message != nullptr && message->what == B_CLIPBOARD_CHANGED && fSignal != nullptr) {
+            bool prev = fSignal->changed.exchange(true, std::memory_order_acq_rel);
+            if (!prev && fSignal->sem >= 0) {
+                release_sem_etc(fSignal->sem, 1, B_DO_NOT_RESCHEDULE);
+            }
+            return;
+        }
+        BLooper::MessageReceived(message);
+    }
+
+private:
+    ClipboardWatchSignal* fSignal;
+};
+
+struct RenkuClipboardWatcher {
+    ClipboardWatchSignal signal;
+    BClipboard* ownedClip = nullptr;
+    BClipboard* clip = nullptr;
+    ClipboardWatchLooper* looper = nullptr;
+    BMessenger target;
+    bool watching = false;
+};
+
 } // namespace
 
 extern "C" {
@@ -540,6 +580,119 @@ renku_clipboard_sys_install_shortcut(
         return rc;
     } catch (...) {
         return -4;
+    }
+}
+
+void*
+renku_clipboard_sys_watch_create(void) noexcept
+{
+    try {
+        RenkuClipboardWatcher* w = new (std::nothrow) RenkuClipboardWatcher();
+        if (w == nullptr)
+            return nullptr;
+        w->signal.sem = create_sem(0, "renku_clip_watch");
+        if (w->signal.sem < 0) {
+            delete w;
+            return nullptr;
+        }
+        w->ownedClip = (be_clipboard == nullptr) ? new (std::nothrow) BClipboard("system") : nullptr;
+        w->clip = (be_clipboard != nullptr) ? be_clipboard : w->ownedClip;
+        if (w->clip == nullptr) {
+            delete_sem(w->signal.sem);
+            delete w;
+            return nullptr;
+        }
+        w->looper = new (std::nothrow) ClipboardWatchLooper(&w->signal);
+        if (w->looper == nullptr) {
+            delete w->ownedClip;
+            delete_sem(w->signal.sem);
+            delete w;
+            return nullptr;
+        }
+        if (w->looper->Run() < 0) {
+            delete w->looper;
+            delete w->ownedClip;
+            delete_sem(w->signal.sem);
+            delete w;
+            return nullptr;
+        }
+        w->target = BMessenger(w->looper);
+        if (!w->target.IsValid() || w->clip->StartWatching(w->target) != B_OK) {
+            thread_id tid = w->looper->Thread();
+            if (w->looper->Lock())
+                w->looper->Quit();
+            if (tid >= 0) {
+                status_t dummy = 0;
+                wait_for_thread(tid, &dummy);
+            }
+            delete w->ownedClip;
+            delete_sem(w->signal.sem);
+            delete w;
+            return nullptr;
+        }
+        w->watching = true;
+        return w;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+int32_t
+renku_clipboard_sys_watch_wait(void* handle, uint32_t timeout_ms) noexcept
+{
+    try {
+        if (handle == nullptr)
+            return -1;
+        RenkuClipboardWatcher* w = static_cast<RenkuClipboardWatcher*>(handle);
+        if (w->signal.changed.exchange(false, std::memory_order_acq_rel)) {
+            // Drain any pending semaphore token without blocking.
+            (void)acquire_sem_etc(w->signal.sem, 1, B_RELATIVE_TIMEOUT, 0);
+            return 1;
+        }
+        bigtime_t timeout_us = static_cast<bigtime_t>(timeout_ms) * 1000LL;
+        status_t st = acquire_sem_etc(w->signal.sem, 1, B_RELATIVE_TIMEOUT, timeout_us);
+        if (st == B_OK) {
+            w->signal.changed.store(false, std::memory_order_release);
+            return 1;
+        }
+        if (st == B_TIMED_OUT || st == B_INTERRUPTED) {
+            return w->signal.changed.exchange(false, std::memory_order_acq_rel) ? 1 : 0;
+        }
+        return -1;
+    } catch (...) {
+        return -4;
+    }
+}
+
+void
+renku_clipboard_sys_watch_destroy(void* handle) noexcept
+{
+    try {
+        if (handle == nullptr)
+            return;
+        RenkuClipboardWatcher* w = static_cast<RenkuClipboardWatcher*>(handle);
+        if (w->watching && w->clip != nullptr) {
+            w->clip->StopWatching(w->target);
+            w->watching = false;
+        }
+        if (w->looper != nullptr) {
+            thread_id tid = w->looper->Thread();
+            if (w->looper->Lock())
+                w->looper->Quit();
+            if (tid >= 0) {
+                status_t dummy = 0;
+                wait_for_thread(tid, &dummy);
+            }
+            w->looper = nullptr;
+        }
+        if (w->signal.sem >= 0) {
+            delete_sem(w->signal.sem);
+            w->signal.sem = -1;
+        }
+        delete w->ownedClip;
+        w->ownedClip = nullptr;
+        delete w;
+    } catch (...) {
     }
 }
 

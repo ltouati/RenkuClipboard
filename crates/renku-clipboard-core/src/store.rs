@@ -278,6 +278,24 @@ impl ClipboardStore {
         now: u64,
     ) -> Result<RecordOutcome, String> {
         let _guard = acquire_dir_lock(&self.data_dir, ".history.lock")?;
+        let out = self.record_png_in_mem(ws, png_bytes, label, source_app, force, now)?;
+        if matches!(out, RecordOutcome::Recorded(_) | RecordOutcome::Promoted(_)) {
+            self.save_unlocked(ws)?;
+        }
+        Ok(out)
+    }
+
+    /// Validates and records a PNG image clip into `ws` and `images/<hash>.png`
+    /// (caller must already hold `.history.lock`, e.g. inside `update_locked`).
+    pub fn record_png_in_mem(
+        &self,
+        ws: &mut ClipboardWorkspace,
+        png_bytes: &[u8],
+        label: Option<&str>,
+        source_app: Option<&str>,
+        force: bool,
+        now: u64,
+    ) -> Result<RecordOutcome, String> {
         if png_bytes.is_empty() {
             return Ok(RecordOutcome::SkippedEmpty);
         }
@@ -325,7 +343,6 @@ impl ClipboardStore {
             let id = existing.id.clone();
             ws.clips.insert(0, existing);
             self.prune_retention(ws, now);
-            self.save_unlocked(ws)?;
             return Ok(RecordOutcome::Promoted(id));
         }
 
@@ -356,7 +373,6 @@ impl ClipboardStore {
             },
         );
         self.prune_retention(ws, now);
-        self.save_unlocked(ws)?;
         Ok(RecordOutcome::Recorded(id))
     }
 

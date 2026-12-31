@@ -121,3 +121,7 @@ This clip will be permanently removed.	Modal		Cet élément sera définitivement
 All unpinned clips will be permanently removed. Pinned items and snippets will be kept.	Modal		Tous les éléments non épinglés seront définitivement supprimés. Les éléments épinglés et extraits seront conservés.
 All clips, including pinned items and snippets, will be permanently removed.	Modal		Tous les éléments, y compris les éléments épinglés et les extraits, seront définitivement supprimés.
 Clear	Modal		Effacer
+Enable Background Capture at Boot	Menu		Activer la capture en arrière-plan au démarrage
+Disable Background Capture at Boot	Menu		Désactiver la capture en arrière-plan au démarrage
+Capture clipboard in background at boot	Modal		Capturer le presse-papiers en arrière-plan au démarrage
+Records every copy automatically at boot, even when Clipboard is closed.	Modal		Enregistre automatiquement chaque copie au démarrage, même lorsque Presse-papiers est fermé.

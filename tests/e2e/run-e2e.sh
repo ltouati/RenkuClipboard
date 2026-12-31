@@ -376,6 +376,83 @@ EOF
   test "$pasted" = "qp-clip-three-newest"
 }
 
+case_background_watch_daemon_and_autostart() {
+  local DDIR="$WORK/daemon_data"
+  rm -rf "$DDIR" && mkdir -p "$DDIR"
+  chmod 0700 "$DDIR"
+
+  local LAUNCH_SCRIPT="/boot/home/config/settings/boot/launch/renku-clipboardd"
+  # Ensure clean starting state
+  "$CLI" --uninstall-autostart --data-dir "$DDIR" >/dev/null 2>&1 || true
+
+  # 1. Install opt-in boot autostart script and verify permissions + status JSON
+  "$CLI" --install-autostart --data-dir "$DDIR" | grep -q "Background clipboard capture enabled"
+  test -f "$LAUNCH_SCRIPT"
+  test -x "$LAUNCH_SCRIPT"
+  grep -q "watch-daemon" "$LAUNCH_SCRIPT"
+  "$CLI" autostart-status --data-dir "$DDIR" --json | grep -q '"autostart_enabled":true'
+
+  # Wait for daemon lock to be held by the spawned background watch-daemon
+  local running=0
+  for _ in $(seq 1 30); do
+    if "$CLI" status --data-dir "$DDIR" --json 2>/dev/null | grep -q '"daemon_running":true'; then
+      running=1
+      break
+    fi
+    sleep 0.2
+  done
+  test "$running" -eq 1
+
+  # 2. Copy to system clipboard with NO GUI running -> daemon captures automatically via BClipboard::StartWatching
+  local payload="RenkuClipboard Boot Daemon E2E 2026"
+  "$SYS_CLIP" -c "$payload"
+  local captured=0
+  for _ in $(seq 1 40); do
+    if "$CLI" list --data-dir "$DDIR" --json 2>/dev/null | grep -q "$payload"; then
+      captured=1
+      break
+    fi
+    sleep 0.2
+  done
+  test "$captured" -eq 1
+
+  # 3. Secret heuristics must still block secrets in background watch-daemon
+  "$SYS_CLIP" -c "ghp_9876543210fedcba9876543210fedcba9876"
+  sleep 0.8
+  ! "$CLI" list --data-dir "$DDIR" --json 2>/dev/null | grep -q "ghp_9876543210"
+
+  # 4. Uninstall cleanly removes boot script and stops the background daemon
+  "$CLI" --uninstall-autostart --data-dir "$DDIR" | grep -q "disabled"
+  test ! -e "$LAUNCH_SCRIPT"
+  "$CLI" autostart-status --data-dir "$DDIR" --json | grep -q '"autostart_enabled":false'
+  "$CLI" autostart-status --data-dir "$DDIR" --json | grep -q '"daemon_running":false'
+
+  # 5. Live GUI Privacy toggle enables then disables autostart via E2E actions
+  local ACTIONS="$WORK/actions/autostart_gui.actions"
+  rm -f "$WORK/markers/m_auto_on.txt" "$WORK/markers/m_auto_off.txt"
+  cat > "$ACTIONS" <<EOF
+sleep 1000
+cmd open-privacy
+sleep 250
+cmd toggle-autostart
+sleep 300
+marker $WORK/markers/m_auto_on.txt
+cmd toggle-autostart
+sleep 300
+marker $WORK/markers/m_auto_off.txt
+cmd quit
+EOF
+  "$APP" --data-dir "$DDIR" --light --locale en --e2e-actions "$ACTIONS" < /dev/null > /tmp/clip_autostart_gui.log 2>&1 &
+  local pid=$!
+  e2e_wait_proc "apps/Clipboard" 15
+  wait_marker "$WORK/markers/m_auto_on.txt" 20
+  grep -q "autostart=true" "$WORK/markers/m_auto_on.txt"
+  wait_marker "$WORK/markers/m_auto_off.txt" 20
+  grep -q "autostart=false" "$WORK/markers/m_auto_off.txt"
+  wait_pid_exit "$pid" 15
+  test ! -e "$LAUNCH_SCRIPT"
+}
+
 e2e_run "Binaries, BFS HVIF attributes & --help" case_package_and_bfs_attrs
 e2e_run "Smart classification, deduplication & secret/app exclusion" case_classify_dedup_and_privacy
 e2e_run "Quick Transforms, Snippets & headless Haiku clipboard copy" case_transforms_snippets_and_headless_copy
@@ -388,3 +465,4 @@ e2e_run "Quick-Paste overlay (Light EN & Dark FR) screenshots" case_gui_quick_pa
 e2e_run "Live background clipboard poller capture & persistence" case_live_background_poller
 e2e_run "Interactive Main GUI flows (Search, Transform, Pin, Snippet, Edit, Confirm Delete, Privacy)" case_interactive_main_gui_flows
 e2e_run "Interactive Quick-Paste overlay (Search+Enter, 1-key pick & clean exit)" case_interactive_quick_paste_flow
+e2e_run "Opt-in background watch-daemon & boot autostart (CLI + live GUI toggle)" case_background_watch_daemon_and_autostart
