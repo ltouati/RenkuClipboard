@@ -2905,8 +2905,8 @@ impl ClipboardView {
         let mut tab_bar = div()
             .flex()
             .items_center()
-            .gap(px(self.s(16.0)))
-            .px(px(self.s(16.0)))
+            .gap(px(self.s(4.0)))
+            .px(px(self.s(12.0)))
             .bg(rgb(bg))
             .border_b_1()
             .border_color(rgb(border));
@@ -2924,6 +2924,7 @@ impl ClipboardView {
                     .flex_col()
                     .items_center()
                     .gap(px(self.s(6.0)))
+                    .px(px(self.s(6.0)))
                     .pt(px(self.s(8.0)))
                     .cursor_pointer()
                     .on_mouse_down(
@@ -5058,66 +5059,97 @@ mod tests {
             });
             draw_win(cx, win);
 
-            // Click underline tab "Text" (x=124, y=82)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 124.0, 82.0));
-            draw_win(cx, win);
-            let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Text));
-            });
+            // Font-metric-independent real-mouse click helper along a horizontal bar
+            let click_until = |cx: &mut gpui::AsyncApp,
+                               xs: &[f32],
+                               y: f32,
+                               pred: &dyn Fn(&ClipboardView) -> bool| {
+                for &x in xs {
+                    dispatch_win(cx, win, mouse_down(MouseButton::Left, x, y));
+                    draw_win(cx, win);
+                    if handle.update(cx, |v, _, _| pred(v)).unwrap() {
+                        return true;
+                    }
+                }
+                false
+            };
 
-            // Click underline tab "Links" (x=233, y=82)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 233.0, 82.0));
-            draw_win(cx, win);
+            // Click underline tab "Text"
+            assert!(click_until(
+                cx,
+                &[105.0, 120.0, 135.0, 150.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::Kind(ClipKind::Text),
+            ));
+
+            // Click underline tab "Links"
+            assert!(click_until(
+                cx,
+                &[210.0, 228.0, 246.0, 264.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::Kind(ClipKind::Link),
+            ));
             let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Link));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
 
-            // Click underline tab "Snippets" (x=403, y=82) -> opens inline collection pill bar
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 403.0, 82.0));
-            draw_win(cx, win);
-            let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.filter, SidebarFilter::SnippetsAll);
-            });
+            // Click underline tab "Snippets" -> opens inline collection pill bar
+            assert!(click_until(
+                cx,
+                &[380.0, 405.0, 430.0, 455.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::SnippetsAll,
+            ));
 
-            // Click first collection pill in sub-bar (x=145, y=124)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 145.0, 124.0));
-            draw_win(cx, win);
-            let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(
-                    view.filter,
-                    SidebarFilter::Collection(DEFAULT_COLLECTION_ID.to_string())
-                );
-            });
+            // Click first collection pill in sub-bar
+            assert!(click_until(
+                cx,
+                &[120.0, 145.0, 170.0, 195.0],
+                124.0,
+                &|v| v.filter == SidebarFilter::Collection(DEFAULT_COLLECTION_ID.to_string()),
+            ));
 
-            // Click underline tab "All" (x=25, y=82)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 25.0, 82.0));
-            draw_win(cx, win);
+            // Click underline tab "All"
+            assert!(click_until(
+                cx,
+                &[24.0, 34.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::All,
+            ));
             let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.filter, SidebarFilter::All);
                 assert_eq!(view.visible_clip_ids().len(), 5);
             });
 
-            // Click underline tab "Colors" (x=337, y=82)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 337.0, 82.0));
-            draw_win(cx, win);
+            // Click underline tab "Colors"
+            assert!(click_until(
+                cx,
+                &[315.0, 335.0, 355.0, 375.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::Kind(ClipKind::Color),
+            ));
             let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Color));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
 
-            // Click bottom-right footer Privacy pill (x=820, y=576) -> opens Privacy modal
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 820.0, 576.0));
-            draw_win(cx, win);
+            // Click bottom-right footer Privacy pill -> opens Privacy modal
+            assert!(click_until(
+                cx,
+                &[820.0, 790.0, 845.0],
+                576.0,
+                &|v| v.modal == ModalKind::Privacy,
+            ));
             let _ = handle.update(cx, |view, _, _| {
-                assert_eq!(view.modal, ModalKind::Privacy);
                 view.close_modal();
             });
             draw_win(cx, win);
 
-            // Back to All tab (x=25, y=82)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 25.0, 82.0));
-            draw_win(cx, win);
+            // Back to All tab
+            assert!(click_until(
+                cx,
+                &[24.0, 34.0],
+                82.0,
+                &|v| v.filter == SidebarFilter::All,
+            ));
 
             // Double-click first clip row (x=150, y=132) -> copies clip & shows Alt+V paste toast!
             dispatch_win(cx, win, mouse_double_click(MouseButton::Left, 150.0, 132.0));
@@ -5130,30 +5162,30 @@ mod tests {
                 );
             });
 
-            // Click Preview "Pin" button (x=560, y=534)
+            // Click Preview "Pin" button
             let before_pin = handle
                 .update(cx, |view, _, _| view.selected_clip().unwrap().pinned)
                 .unwrap();
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 560.0, 534.0));
-            draw_win(cx, win);
-            let _ = handle.update(cx, |view, _, _| {
-                assert_ne!(
-                    view.selected_clip().unwrap().pinned,
-                    before_pin,
-                    "clicking Preview Pin button must toggle pin"
-                );
-            });
+            assert!(click_until(
+                cx,
+                &[545.0, 565.0, 585.0, 605.0],
+                534.0,
+                &|v| v.selected_clip().unwrap().pinned != before_pin,
+            ));
 
-            // Click Preview "Delete" button (x=855, y=534) -> opens ConfirmAction
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 855.0, 534.0));
-            draw_win(cx, win);
-            let _ = handle.update(cx, |view, _, _| {
-                assert!(matches!(
-                    view.modal,
+            // Click Preview "Delete" button -> opens ConfirmAction
+            assert!(click_until(
+                cx,
+                &[855.0, 840.0, 870.0],
+                534.0,
+                &|v| matches!(
+                    v.modal,
                     ModalKind::ConfirmAction {
                         action: ConfirmAction::DeleteClip { .. }
                     }
-                ));
+                ),
+            ));
+            let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.ws.clips.len(), 5);
             });
 
@@ -5161,11 +5193,14 @@ mod tests {
             dispatch_win(cx, win, key_down("escape", None, Modifiers::default()));
             draw_win(cx, win);
 
-            // Click Preview "Edit Text" button (x=714, y=534) -> opens EditText modal
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 714.0, 534.0));
-            draw_win(cx, win);
+            // Click Preview "Edit Text" button -> opens EditText modal
+            assert!(click_until(
+                cx,
+                &[705.0, 725.0, 685.0, 745.0],
+                534.0,
+                &|v| matches!(v.modal, ModalKind::EditText { .. }),
+            ));
             let _ = handle.update(cx, |view, _, _| {
-                assert!(matches!(view.modal, ModalKind::EditText { .. }));
                 view.focus_field = FocusField::None;
             });
             dispatch_win(cx, win, mouse_down(MouseButton::Left, 450.0, 275.0));
