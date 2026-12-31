@@ -24,8 +24,13 @@ impl Catalog {
     pub fn load_for_locale(override_locale: Option<&str>) -> Self {
         let raw_loc = override_locale
             .map(str::to_string)
-            .or_else(|| std::env::var("LC_MESSAGES").ok())
-            .or_else(|| std::env::var("LANG").ok())
+            .or_else(|| std::env::var("LC_ALL").ok().filter(|v| !v.trim().is_empty()))
+            .or_else(|| {
+                std::env::var("LC_MESSAGES")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .or_else(|| std::env::var("LANG").ok().filter(|v| !v.trim().is_empty()))
             .unwrap_or_else(|| "en".to_string());
         let code = safe_locale_code(&raw_loc);
 
