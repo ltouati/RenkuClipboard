@@ -125,3 +125,12 @@ Enable Background Capture at Boot	Menu		Activar captura en segundo plano al inic
 Disable Background Capture at Boot	Menu		Desactivar captura en segundo plano al iniciar
 Capture clipboard in background at boot	Modal		Capturar el portapapeles en segundo plano al iniciar
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Registra cada copia automáticamente al iniciar, incluso con Portapapeles cerrado.
+Copy Plain	Action		Texto plano
+Background at boot	Status		Activo al iniciar
+Control how Clipboard captures and stores history.	Modal		Controla cómo Portapapeles captura y guarda el historial.
+Skips entries from password managers and sensitive fields.	Modal		Omite gestores de contraseñas y campos sensibles.
+KEEP HISTORY FOR	Modal		CONSERVAR HISTORIAL DURANTE
+Stored locally on this device.	Modal		Guardado localmente en este dispositivo.
+{n}m ago	Time		hace {n} min
+{n}h ago	Time		hace {n} h
+{n}d ago	Time		hace {n} d

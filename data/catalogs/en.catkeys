@@ -125,3 +125,12 @@ Enable Background Capture at Boot	Menu		Enable Background Capture at Boot
 Disable Background Capture at Boot	Menu		Disable Background Capture at Boot
 Capture clipboard in background at boot	Modal		Capture clipboard in background at boot
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Records every copy automatically at boot, even when Clipboard is closed.
+Copy Plain	Action		Copy Plain
+Background at boot	Status		Background at boot
+Control how Clipboard captures and stores history.	Modal		Control how Clipboard captures and stores history.
+Skips entries from password managers and sensitive fields.	Modal		Skips entries from password managers and sensitive fields.
+KEEP HISTORY FOR	Modal		KEEP HISTORY FOR
+Stored locally on this device.	Modal		Stored locally on this device.
+{n}m ago	Time		{n}m ago
+{n}h ago	Time		{n}h ago
+{n}d ago	Time		{n}d ago

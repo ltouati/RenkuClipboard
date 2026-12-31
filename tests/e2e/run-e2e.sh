@@ -421,6 +421,19 @@ case_background_watch_daemon_and_autostart() {
   sleep 0.8
   ! "$CLI" list --data-dir "$DDIR" --json 2>/dev/null | grep -q "ghp_9876543210"
 
+  # 3b. Self-echo guard: copying a snippet via CLI must NOT duplicate it into history
+  "$CLI" snippet-add --data-dir "$DDIR" --title "Daemon Echo Test" --text "echo-self-guard-unique-token" >/dev/null
+  local snip_id
+  snip_id="$("$CLI" list --data-dir "$DDIR" --snippets | awk -F'\t' '{print $2}' | head -n 1)"
+  test -n "$snip_id"
+  "$CLI" copy --data-dir "$DDIR" --id "$snip_id" | grep -q '"copied_to_system":true'
+  sleep 0.8
+  # Must still have only 2 total entries (1 captured clip + 1 snippet), no duplicate history entry!
+  "$CLI" status --data-dir "$DDIR" --json | grep -q '"total_clips":2'
+
+  # 3c. Conflicting autostart flags must fail explicitly
+  ! "$CLI" --install-autostart --uninstall-autostart >/dev/null 2>&1
+
   # 4. Uninstall cleanly removes boot script and stops the background daemon
   "$CLI" --uninstall-autostart --data-dir "$DDIR" | grep -q "disabled"
   test ! -e "$LAUNCH_SCRIPT"

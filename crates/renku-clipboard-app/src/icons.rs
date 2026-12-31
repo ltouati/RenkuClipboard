@@ -13,6 +13,7 @@ const ICON_TAG: u32 = 0x5243_4C50;
 pub enum ClipIcon {
     AllClips,
     Pin,
+    Text,
     Image,
     Link,
     Code,
@@ -21,6 +22,7 @@ pub enum ClipIcon {
     Pause,
     Play,
     Lock,
+    Check,
     Snippet,
     DemoThumb,
 }
@@ -51,6 +53,15 @@ fn rasterize_icon(icon: ClipIcon, sz: u32, rgb: u32) -> AaCanvas {
         ClipIcon::Pin => {
             c.fill_circle(f * 0.56, f * 0.38, f * 0.22, rgb);
             c.stroke_line(f * 0.44, f * 0.52, f * 0.22, f * 0.80, sw * 1.2, rgb);
+        }
+        ClipIcon::Text => {
+            c.stroke_line(f * 0.18, f * 0.28, f * 0.82, f * 0.28, sw * 1.05, rgb);
+            c.stroke_line(f * 0.18, f * 0.50, f * 0.82, f * 0.50, sw * 1.05, rgb);
+            c.stroke_line(f * 0.18, f * 0.72, f * 0.62, f * 0.72, sw * 1.05, rgb);
+        }
+        ClipIcon::Check => {
+            c.stroke_line(f * 0.20, f * 0.54, f * 0.42, f * 0.76, sw * 1.5, rgb);
+            c.stroke_line(f * 0.42, f * 0.76, f * 0.82, f * 0.26, sw * 1.5, rgb);
         }
         ClipIcon::Image => {
             c.stroke_line(f * 0.16, f * 0.22, f * 0.84, f * 0.22, sw, rgb);

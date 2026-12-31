@@ -125,3 +125,12 @@ Enable Background Capture at Boot	Menu		Hintergrund-Aufzeichnung beim Start akti
 Disable Background Capture at Boot	Menu		Hintergrund-Aufzeichnung beim Start deaktivieren
 Capture clipboard in background at boot	Modal		Zwischenablage beim Start im Hintergrund aufzeichnen
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Speichert jede Kopie automatisch beim Start, auch wenn Zwischenablage geschlossen ist.
+Copy Plain	Action		Als Klartext
+Background at boot	Status		Aktiv beim Start
+Control how Clipboard captures and stores history.	Modal		Steuern Sie, wie die Zwischenablage den Verlauf speichert.
+Skips entries from password managers and sensitive fields.	Modal		Überspringt Passwortmanager und sensible Eingabefelder.
+KEEP HISTORY FOR	Modal		VERLAUF AUFBEWAHREN FÜR
+Stored locally on this device.	Modal		Lokal auf diesem Gerät gespeichert.
+{n}m ago	Time		vor {n} Min.
+{n}h ago	Time		vor {n} Std.
+{n}d ago	Time		vor {n} T.

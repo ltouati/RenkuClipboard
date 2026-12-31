@@ -3,7 +3,10 @@
 
 #![forbid(unsafe_code)]
 
-use gpui::{AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowKind, WindowOptions,
+    point, px, size,
+};
 use gpui_renku::RenkuPlatform;
 use renku_clipboard_app::cli::{is_cli_subcommand, print_help, run_cli};
 use renku_clipboard_app::daemon::{
@@ -132,12 +135,17 @@ fn main() -> ExitCode {
         };
     }
 
+    if do_install_autostart && do_uninstall_autostart {
+        eprintln!("[ERROR] --install-autostart and --uninstall-autostart cannot be used together");
+        return ExitCode::FAILURE;
+    }
+
     if do_install_autostart || do_uninstall_autostart {
         let launch_dir = default_boot_launch_dir();
         let bin = resolve_daemon_binary();
         let explicit_dir = data_dir.is_some();
         let resolved_dir = data_dir.unwrap_or_else(default_data_dir);
-        let enable = do_install_autostart && !do_uninstall_autostart;
+        let enable = do_install_autostart;
         return match set_background_capture_in(
             &launch_dir,
             &bin,
@@ -190,20 +198,19 @@ fn main() -> ExitCode {
         }
 
         let ui_scale = (theme.plain_font_size / 12.0).clamp(1.0, 2.0);
-        let (max_w, max_h) = cx
+        let (disp_w, disp_h) = cx
             .primary_display()
             .map(|d| {
                 let sz = d.bounds().size;
-                (
-                    (f32::from(sz.width) - 48.0).max(640.0),
-                    (f32::from(sz.height) - 96.0).max(420.0),
-                )
+                (f32::from(sz.width), f32::from(sz.height))
             })
-            .unwrap_or((1120.0, 680.0));
+            .unwrap_or((1280.0, 800.0));
+        let max_w = (disp_w - 160.0).max(640.0);
+        let max_h = (disp_h - 96.0).max(420.0);
 
         let (base_w, base_h) = match mode {
-            WindowMode::Main => (1080.0, 660.0),
-            WindowMode::QuickPaste => (780.0, 476.0),
+            WindowMode::Main => (1040.0, 660.0),
+            WindowMode::QuickPaste => (780.0, 492.0),
         };
         let win_w = (base_w * ui_scale).round().min(max_w);
         let win_h = (base_h * ui_scale).round().min(max_h);
@@ -213,7 +220,16 @@ fn main() -> ExitCode {
             WindowMode::QuickPaste => catalog.tr("Quick Paste").to_string(),
         };
 
-        let bounds = Bounds::centered(None, size(px(win_w), px(win_h)), cx);
+        let bounds = match mode {
+            WindowMode::QuickPaste => Bounds::new(
+                point(
+                    px(((disp_w - win_w) * 0.5).max(16.0).round()),
+                    px(((disp_h - win_h) * 0.22).max(40.0).round()),
+                ),
+                size(px(win_w), px(win_h)),
+            ),
+            WindowMode::Main => Bounds::centered(None, size(px(win_w), px(win_h)), cx),
+        };
         let cfg = ClipboardLaunchConfig {
             mode,
             data_dir,
@@ -221,15 +237,25 @@ fn main() -> ExitCode {
             e2e_actions_path,
         };
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
+        let options = match mode {
+            WindowMode::QuickPaste => WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                kind: WindowKind::PopUp,
+                focus: true,
+                show: true,
                 ..Default::default()
-            }),
-            focus: true,
-            show: true,
-            ..Default::default()
+            },
+            WindowMode::Main => WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..Default::default()
+                }),
+                focus: true,
+                show: true,
+                ..Default::default()
+            },
         };
 
         cx.open_window(options, move |window, cx| {

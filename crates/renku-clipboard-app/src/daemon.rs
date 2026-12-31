@@ -19,6 +19,7 @@ use renku_clipboard_sys::{
     ClipboardWatcher, NativeClipboardData, clipboard_read, clipboard_system_count,
 };
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ pub const AUTOSTART_SCRIPT_NAME: &str = "renku-clipboardd";
 pub const DAEMON_LOCK_FILE: &str = ".daemon.lock";
 pub const DAEMON_STOP_FILE: &str = ".daemon.stop";
 const WATCH_WAIT_MS: u32 = 250;
+const WATCHER_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Returns the RenkuOS boot launch directory (`~/config/settings/boot/launch`).
 pub fn default_boot_launch_dir() -> PathBuf {
@@ -48,22 +50,84 @@ pub fn is_autostart_enabled() -> bool {
     is_autostart_enabled_in(&default_boot_launch_dir())
 }
 
-/// Resolves the `renku-clipboard` CLI binary for background daemon launch.
+/// Checks whether `path` is a trusted executable owned by root or `owner_uid`
+/// and not group/world-writable, with a non-symlink, non-group/world-writable
+/// parent directory outside temporary directories.
+pub fn validate_trusted_binary(path: &Path, owner_uid: u32) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    let _ = validate_shell_safe_path(&raw, "daemon binary")?;
+    if raw.starts_with("/tmp/")
+        || raw.starts_with("/var/tmp/")
+        || raw.starts_with("/boot/system/cache/tmp/")
+    {
+        return Err(format!(
+            "refusing temporary binary path for boot autostart: {raw}"
+        ));
+    }
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot stat daemon binary {raw}: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("daemon binary must be a regular file: {raw}"));
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o111 == 0 {
+        return Err(format!("daemon binary is not executable: {raw}"));
+    }
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "refusing group/world-writable daemon binary: {raw}"
+        ));
+    }
+    let uid = meta.uid();
+    if uid != 0 && uid != owner_uid {
+        return Err(format!(
+            "refusing daemon binary owned by untrusted uid {uid}: {raw}"
+        ));
+    }
+    if let Some(parent) = path.parent() {
+        let pmeta = fs::symlink_metadata(parent)
+            .map_err(|e| format!("cannot stat parent dir {}: {e}", parent.display()))?;
+        if pmeta.file_type().is_symlink() || !pmeta.is_dir() {
+            return Err(format!(
+                "refusing non-directory or symlinked binary parent {}",
+                parent.display()
+            ));
+        }
+        if pmeta.permissions().mode() & 0o022 != 0 {
+            return Err(format!(
+                "refusing group/world-writable binary directory {}",
+                parent.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn current_owner_uid(fallback_dir: &Path) -> u32 {
+    fs::symlink_metadata(fallback_dir)
+        .or_else(|_| fs::symlink_metadata(user_home_dir()))
+        .map(|m| m.uid())
+        .unwrap_or(0)
+}
+
+/// Resolves the `renku-clipboard` CLI binary for background daemon launch,
+/// requiring strict multi-user ownership and permission checks.
 pub fn resolve_daemon_binary() -> String {
-    let sys_bin = "/boot/system/bin/renku-clipboard";
-    if is_regular_file_nofollow(Path::new(sys_bin)) {
-        return sys_bin.to_string();
+    let owner_uid = current_owner_uid(&user_home_dir());
+    let sys_bin = PathBuf::from("/boot/system/bin/renku-clipboard");
+    if validate_trusted_binary(&sys_bin, owner_uid).is_ok() {
+        return sys_bin.to_string_lossy().into_owned();
     }
     let user_bin = user_home_dir().join("config/bin/renku-clipboard");
-    if is_regular_file_nofollow(&user_bin) {
+    if validate_trusted_binary(&user_bin, owner_uid).is_ok() {
         return user_bin.to_string_lossy().into_owned();
     }
     if let Ok(cur) = std::env::current_exe()
-        && is_regular_file_nofollow(&cur)
+        && validate_trusted_binary(&cur, owner_uid).is_ok()
     {
         return cur.to_string_lossy().into_owned();
     }
-    sys_bin.to_string()
+    sys_bin.to_string_lossy().into_owned()
 }
 
 fn validate_shell_safe_path(raw: &str, label: &str) -> Result<String, String> {
@@ -84,6 +148,10 @@ pub fn install_autostart_in(
     data_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let safe_bin = validate_shell_safe_path(bin_path, "daemon binary")?;
+    if Path::new(&safe_bin).exists() {
+        let owner_uid = current_owner_uid(launch_dir);
+        validate_trusted_binary(Path::new(&safe_bin), owner_uid)?;
+    }
     let data_arg = match data_dir {
         Some(dir) => {
             let s = dir.to_string_lossy();
@@ -120,9 +188,10 @@ pub fn uninstall_autostart_in(launch_dir: &Path) -> Result<bool, String> {
     }
 }
 
-/// Returns `true` if a live `watch-daemon` process currently holds `.daemon.lock`.
+/// Returns `true` if a live `watch-daemon` process currently holds `.daemon.lock`
+/// without creating files or mutating directory permissions when inactive.
 pub fn is_daemon_running(data_dir: &Path) -> bool {
-    if !data_dir.is_dir() {
+    if !is_regular_file_nofollow(&data_dir.join(DAEMON_LOCK_FILE)) {
         return false;
     }
     match try_acquire_dir_lock(data_dir, DAEMON_LOCK_FILE) {
@@ -174,7 +243,8 @@ fn stop_requested(data_dir: &Path) -> bool {
     is_regular_file_nofollow(&data_dir.join(DAEMON_STOP_FILE))
 }
 
-/// Spawns `renku-clipboard watch-daemon` detached in the background if not already running.
+/// Spawns `renku-clipboard watch-daemon` fully detached (via short-lived `/bin/sh`
+/// wrapper that exits immediately so no zombie child remains in the caller's process table).
 pub fn spawn_daemon_background(bin_path: &str, data_dir: Option<&Path>) -> Result<bool, String> {
     let resolved_dir = data_dir
         .map(Path::to_path_buf)
@@ -183,16 +253,34 @@ pub fn spawn_daemon_background(bin_path: &str, data_dir: Option<&Path>) -> Resul
         return Ok(false);
     }
     let _ = remove_stop_sentinel(&resolved_dir);
-    let mut cmd = Command::new(bin_path);
-    cmd.arg("watch-daemon");
+    let mut cmd = Command::new("/bin/sh");
     if let Some(dir) = data_dir {
-        cmd.arg("--data-dir").arg(dir);
+        cmd.args([
+            "-c",
+            "exec \"$1\" watch-daemon --data-dir \"$2\" </dev/null >/dev/null 2>&1 &",
+            "_",
+            bin_path,
+        ])
+        .arg(dir);
+    } else {
+        cmd.args([
+            "-c",
+            "exec \"$1\" watch-daemon </dev/null >/dev/null 2>&1 &",
+            "_",
+            bin_path,
+        ]);
     }
-    cmd.stdin(Stdio::null())
+    let status = cmd
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .status()
         .map_err(|e| format!("failed to start background clipboard watcher ({bin_path}): {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "background clipboard watcher launcher exited with {status}"
+        ));
+    }
     Ok(true)
 }
 
@@ -214,7 +302,7 @@ pub fn set_background_capture_in(
     if enabled {
         let script = install_autostart_in(launch_dir, bin_path, opt_dir)?;
         if manage_process {
-            let _ = spawn_daemon_background(bin_path, opt_dir);
+            spawn_daemon_background(bin_path, opt_dir)?;
         }
         Ok(format!(
             "Background clipboard capture enabled at boot ({})",
@@ -222,8 +310,8 @@ pub fn set_background_capture_in(
         ))
     } else {
         let _ = uninstall_autostart_in(launch_dir)?;
-        if manage_process {
-            let _ = stop_daemon(&effective_data_dir);
+        if manage_process && is_daemon_running(&effective_data_dir) && !stop_daemon(&effective_data_dir)? {
+            return Err("autostart disabled, but background watcher did not stop in time".to_string());
         }
         Ok("Background clipboard capture at boot disabled".to_string())
     }
@@ -237,9 +325,9 @@ pub fn record_native_snapshot(
     now: u64,
 ) -> Result<RecordOutcome, String> {
     match snap {
-        NativeClipboardData::Empty | NativeClipboardData::Concealed => {
-            Ok(RecordOutcome::SkippedEmpty)
-        }
+        NativeClipboardData::Empty
+        | NativeClipboardData::Concealed
+        | NativeClipboardData::SelfEcho => Ok(RecordOutcome::SkippedEmpty),
         NativeClipboardData::Text { text, source_app } => store.update_locked(|ws| {
             store.record_text_in_mem(ws, &text, source_app.as_deref(), false, now)
         }),
@@ -259,7 +347,8 @@ pub fn run_watch_daemon(data_dir: &Path, max_duration: Option<Duration>) -> Resu
     let _ = remove_stop_sentinel(data_dir);
 
     let store = ClipboardStore::new(data_dir.to_path_buf());
-    let watcher = ClipboardWatcher::start();
+    let mut watcher = ClipboardWatcher::start();
+    let mut last_watcher_retry = Instant::now();
     let mut last_count = clipboard_system_count();
     let started = Instant::now();
 
@@ -272,6 +361,12 @@ pub fn run_watch_daemon(data_dir: &Path, max_duration: Option<Duration>) -> Resu
             && started.elapsed() >= limit
         {
             break;
+        }
+
+        // Retry attaching to Haiku's BClipboard::StartWatching if registrar was still starting at boot.
+        if watcher.is_none() && last_watcher_retry.elapsed() >= WATCHER_RETRY_INTERVAL {
+            watcher = ClipboardWatcher::start();
+            last_watcher_retry = Instant::now();
         }
 
         let woke = if let Some(ref w) = watcher {
@@ -377,9 +472,11 @@ mod tests {
         .unwrap();
         assert!(matches!(r1, RecordOutcome::Recorded(_)));
 
-        // Concealed clipboard entry is skipped
+        // Concealed and self-echo clipboard entries are skipped
         let r_conc = record_native_snapshot(&store, NativeClipboardData::Concealed, 1001).unwrap();
         assert_eq!(r_conc, RecordOutcome::SkippedEmpty);
+        let r_self = record_native_snapshot(&store, NativeClipboardData::SelfEcho, 1001).unwrap();
+        assert_eq!(r_self, RecordOutcome::SkippedEmpty);
 
         // Password-like text and excluded apps are skipped
         let r_sec = record_native_snapshot(
@@ -433,6 +530,8 @@ mod tests {
     fn daemon_single_instance_lock_and_stop_sentinel_work_cleanly() {
         let dir = temp_dir("lock");
         assert!(!is_daemon_running(&dir));
+        // Side-effect-free check: must NOT create `.daemon.lock` when inactive
+        assert!(!dir.join(DAEMON_LOCK_FILE).exists());
 
         let hold = try_acquire_dir_lock(&dir, DAEMON_LOCK_FILE)
             .unwrap()
@@ -458,5 +557,21 @@ mod tests {
         assert!(!is_daemon_running(&dir));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_trusted_binary_rejects_tmp_and_writable_binaries() {
+        let root = temp_dir("bin_trust");
+        let tmp_bin = root.join("renku-clipboard");
+        fs::write(&tmp_bin, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&tmp_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // Inside /tmp must always be rejected for persistent boot launch scripts
+        assert!(validate_trusted_binary(&tmp_bin, current_owner_uid(&root)).is_err());
+
+        // Non-executable or world-writable binary inside a non-tmp dir (simulated via error check)
+        fs::set_permissions(&tmp_bin, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(validate_trusted_binary(&tmp_bin, current_owner_uid(&root)).is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

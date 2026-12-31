@@ -25,7 +25,6 @@ use renku_clipboard_core::fs_util::{
 use renku_clipboard_core::i18n::Catalog;
 use renku_clipboard_core::model::{
     ClipEntry, ClipKind, ClipboardWorkspace, DEFAULT_COLLECTION_ID, SidebarFilter,
-    format_relative_age,
 };
 use renku_clipboard_core::store::{
     ClipboardStore, MAX_TEXT_CLIP_BYTES, RecordOutcome, decode_png_safely,
@@ -136,6 +135,7 @@ enum AppCmd {
     FocusSearch,
     FilterAll,
     FilterPinned,
+    FilterText,
     FilterImages,
     FilterLinks,
     FilterCode,
@@ -385,11 +385,29 @@ impl ClipboardView {
     }
 
     fn format_age(&self, created_at: u64) -> String {
-        let raw = format_relative_age(created_at, self.now_secs);
-        if raw == "Just now" {
+        let diff = self.now_secs.saturating_sub(created_at);
+        if diff < 60 {
             self.tr("Just now").to_string()
+        } else if diff < 3600 {
+            self.tr("{n}m ago").replace("{n}", &(diff / 60).to_string())
+        } else if diff < 86_400 {
+            self.tr("{n}h ago")
+                .replace("{n}", &(diff / 3600).to_string())
         } else {
-            raw
+            self.tr("{n}d ago")
+                .replace("{n}", &(diff / 86_400).to_string())
+        }
+    }
+
+    fn accent_color(&self) -> u32 {
+        if self.is_dark() { 0x4C86BD } else { 0x336698 }
+    }
+
+    fn sel_tint_colors(&self) -> (u32, u32) {
+        if self.is_dark() {
+            (0x233447, 0x8CC0F0)
+        } else {
+            (0xE4EEF7, 0x26527C)
         }
     }
 
@@ -502,26 +520,56 @@ impl ClipboardView {
             cx.notify();
             return;
         }
+        let launch_dir = self.launch_dir.clone();
         let bin = resolve_daemon_binary();
+        let data_dir = self.store.data_dir().to_path_buf();
         let manage_proc = cfg!(target_os = "haiku") && !cfg!(test);
-        match set_background_capture_in(
-            &self.launch_dir,
-            &bin,
-            self.store.data_dir(),
-            false,
-            next,
-            manage_proc,
-        ) {
-            Ok(msg) => {
-                self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
-                self.status_toast = Some(msg);
+        if !manage_proc {
+            match set_background_capture_in(&launch_dir, &bin, &data_dir, false, next, false) {
+                Ok(msg) => {
+                    self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
+                    self.status_toast = Some(msg);
+                }
+                Err(e) => {
+                    self.status_toast = Some(e);
+                }
             }
-            Err(e) => {
-                self.status_toast = Some(e);
-            }
+            self.rebuild_menus();
+            cx.notify();
+            return;
         }
+        // Optimistically update checkbox; perform daemon spawn/stop off the UI thread so rendering never freezes.
+        self.autostart_enabled = next;
         self.rebuild_menus();
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let msg = set_background_capture_in(
+                        &launch_dir,
+                        &bin,
+                        &data_dir,
+                        false,
+                        next,
+                        true,
+                    );
+                    let actual = is_autostart_enabled_in(&launch_dir);
+                    (msg, actual)
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let (msg, actual) = res;
+                v.autostart_enabled = actual;
+                match msg {
+                    Ok(m) => v.status_toast = Some(m),
+                    Err(e) => v.status_toast = Some(e),
+                }
+                v.rebuild_menus();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn poll_system_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -553,7 +601,9 @@ impl ClipboardView {
             return;
         };
         match snap {
-            NativeClipboardData::Empty | NativeClipboardData::Concealed => {
+            NativeClipboardData::Empty
+            | NativeClipboardData::Concealed
+            | NativeClipboardData::SelfEcho => {
                 self.last_written_hash = None;
             }
             NativeClipboardData::Text { text, source_app } => {
@@ -564,15 +614,16 @@ impl ClipboardView {
                     return;
                 }
                 self.last_written_hash = None;
+                let now = self.now_secs;
+                let store = self.store.clone();
                 if let Ok(RecordOutcome::Recorded(id) | RecordOutcome::Promoted(id)) =
-                    self.store.record_text(
-                        &mut self.ws,
-                        &text,
-                        source_app.as_deref(),
-                        false,
-                        self.now_secs,
-                    )
+                    store.update_locked(|ws| {
+                        store.record_text_in_mem(ws, &text, source_app.as_deref(), false, now)
+                    })
                 {
+                    if let Ok(fresh) = self.store.load() {
+                        self.ws = fresh;
+                    }
                     self.last_history_stamp = self.store.history_stamp();
                     self.selected_clip_id = Some(id);
                     self.feed_scroll_offset = 0;
@@ -589,16 +640,16 @@ impl ClipboardView {
                     return;
                 }
                 self.last_written_hash = None;
+                let now = self.now_secs;
+                let store = self.store.clone();
                 if let Ok(RecordOutcome::Recorded(id) | RecordOutcome::Promoted(id)) =
-                    self.store.record_png(
-                        &mut self.ws,
-                        &bytes,
-                        None,
-                        source_app.as_deref(),
-                        false,
-                        self.now_secs,
-                    )
+                    store.update_locked(|ws| {
+                        store.record_png_in_mem(ws, &bytes, None, source_app.as_deref(), false, now)
+                    })
                 {
+                    if let Ok(fresh) = self.store.load() {
+                        self.ws = fresh;
+                    }
                     self.last_history_stamp = self.store.history_stamp();
                     self.selected_clip_id = Some(id);
                     self.feed_scroll_offset = 0;
@@ -794,6 +845,7 @@ impl ClipboardView {
         let history_items = vec![
             MenuItem::action(self.tr("All Clips")).with_shortcut("Alt+1"),
             MenuItem::action(self.tr("Pinned")).with_shortcut("Alt+2"),
+            MenuItem::action(self.tr("Text")),
             MenuItem::action(self.tr("Images")).with_shortcut("Alt+3"),
             MenuItem::action(self.tr("Links")).with_shortcut("Alt+4"),
             MenuItem::action(self.tr("Code")).with_shortcut("Alt+5"),
@@ -806,6 +858,7 @@ impl ClipboardView {
         let history_cmds = vec![
             Some(AppCmd::FilterAll),
             Some(AppCmd::FilterPinned),
+            Some(AppCmd::FilterText),
             Some(AppCmd::FilterImages),
             Some(AppCmd::FilterLinks),
             Some(AppCmd::FilterCode),
@@ -1018,6 +1071,7 @@ impl ClipboardView {
             AppCmd::DeleteSelected => {
                 if let Some(clip) = self.selected_clip().cloned() {
                     let title = clip.preview_title();
+                    self.status_toast = None;
                     self.modal = ModalKind::ConfirmAction {
                         action: ConfirmAction::DeleteClip {
                             clip_id: clip.id,
@@ -1038,6 +1092,7 @@ impl ClipboardView {
                     .iter()
                     .filter(|c| !c.pinned && !c.is_snippet())
                     .count();
+                self.status_toast = None;
                 self.modal = ModalKind::ConfirmAction {
                     action: ConfirmAction::ClearUnpinned { count },
                 };
@@ -1045,6 +1100,7 @@ impl ClipboardView {
             }
             AppCmd::ClearAll => {
                 let count = self.ws.clips.len();
+                self.status_toast = None;
                 self.modal = ModalKind::ConfirmAction {
                     action: ConfirmAction::ClearAll { count },
                 };
@@ -1071,6 +1127,11 @@ impl ClipboardView {
             }
             AppCmd::FilterPinned => {
                 self.filter = SidebarFilter::Pinned;
+                self.feed_scroll_offset = 0;
+                self.ensure_valid_selection();
+            }
+            AppCmd::FilterText => {
+                self.filter = SidebarFilter::Kind(ClipKind::Text);
                 self.feed_scroll_offset = 0;
                 self.ensure_valid_selection();
             }
@@ -1912,13 +1973,13 @@ impl ClipboardView {
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> Div {
         let dark = self.is_dark();
-        let bg = if dark { 0x202226 } else { 0xF4F5F7 };
+        let bg = if dark { 0x1F2227 } else { 0xF3F4F6 };
+        let card_bg = if dark { 0x262A31 } else { 0xFFFFFF };
         let border = if dark { 0x34383F } else { 0xDCDFE4 };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = 0x2F7CF6u32;
-        let sel_bg = if dark { 0x273954 } else { 0xE6F0FF };
-        let sel_fg = if dark { 0x9BC3FF } else { 0x1B63D8 };
+        let accent = self.accent_color();
+        let (sel_bg, sel_fg) = self.sel_tint_colors();
 
         let rows: Vec<(SidebarFilter, ClipIcon, &str, usize)> = vec![
             (
@@ -1932,6 +1993,12 @@ impl ClipboardView {
                 ClipIcon::Pin,
                 self.tr("Pinned"),
                 self.ws.count_pinned(),
+            ),
+            (
+                SidebarFilter::Kind(ClipKind::Text),
+                ClipIcon::Text,
+                self.tr("Text"),
+                self.ws.count_kind(ClipKind::Text),
             ),
             (
                 SidebarFilter::Kind(ClipKind::Image),
@@ -2162,43 +2229,72 @@ impl ClipboardView {
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(self.s(3.0)))
-                    .px(px(self.s(14.0)))
-                    .py(px(self.s(10.0)))
+                    .p(px(self.s(10.0)))
                     .border_t_1()
                     .border_color(rgb(border))
                     .child(
                         div()
+                            .id("sb-status-privacy")
                             .flex()
-                            .items_center()
-                            .gap(px(self.s(6.0)))
-                            .child(
-                                div()
-                                    .w(px(self.s(7.0)))
-                                    .h(px(self.s(7.0)))
-                                    .rounded(px(4.0))
-                                    .bg(rgb(status_dot)),
+                            .flex_col()
+                            .gap(px(self.s(3.0)))
+                            .px(px(self.s(10.0)))
+                            .py(px(self.s(8.0)))
+                            .rounded(px(7.0))
+                            .bg(rgb(card_bg))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|v, _ev, w, cx| {
+                                    v.dispatch_cmd(AppCmd::OpenPrivacyModal, Some(w), cx);
+                                }),
                             )
                             .child(
                                 div()
-                                    .text_size(px(self.s(11.5)))
-                                    .text_color(rgb(fg))
-                                    .child(SharedString::from(status_line)),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(self.s(6.0)))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(px(self.s(7.0)))
+                                            .h(px(self.s(7.0)))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(status_dot)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(11.5)))
+                                            .text_color(rgb(fg))
+                                            .child(SharedString::from(status_line)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(self.s(10.5)))
+                                    .text_color(rgb(muted))
+                                    .child(SharedString::from(match (
+                                        self.autostart_enabled,
+                                        self.ws.privacy.exclude_passwords,
+                                    ) {
+                                        (true, true) => format!(
+                                            "{} · {}",
+                                            self.tr("Background at boot"),
+                                            self.tr("Passwords excluded")
+                                        ),
+                                        (true, false) => {
+                                            self.tr("Background at boot").to_string()
+                                        }
+                                        (false, true) => {
+                                            self.tr("Passwords excluded").to_string()
+                                        }
+                                        (false, false) => {
+                                            self.tr("Privacy & Retention").to_string()
+                                        }
+                                    })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.0)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(
-                                if self.ws.privacy.exclude_passwords {
-                                    self.tr("Passwords excluded").to_string()
-                                } else {
-                                    String::new()
-                                },
-                            )),
                     ),
             )
     }
@@ -2213,7 +2309,7 @@ impl ClipboardView {
     ) -> Stateful<Div> {
         let dark = self.is_dark();
         let bg = if selected {
-            if dark { 0x24344B } else { 0xEAF2FF }
+            self.sel_tint_colors().0
         } else if dark {
             0x1A1C20
         } else {
@@ -2222,7 +2318,7 @@ impl ClipboardView {
         let border = if dark { 0x2C3038 } else { 0xECEEF2 };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = 0x2F7CF6u32;
+        let accent = self.accent_color();
 
         let id_left = clip.id.clone();
         let id_right = clip.id.clone();
@@ -2592,9 +2688,8 @@ impl ClipboardView {
         let border = if dark { 0x34383F } else { 0xE2E5EA };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = 0x2F7CF6u32;
-        let badge_bg = if dark { 0x253852 } else { 0xE6F0FF };
-        let badge_fg = if dark { 0x9BC3FF } else { 0x1B63D8 };
+        let accent = self.accent_color();
+        let (badge_bg, badge_fg) = self.sel_tint_colors();
 
         let Some(clip) = self.selected_clip().cloned() else {
             return div()
@@ -2658,7 +2753,7 @@ impl ClipboardView {
                             v.dispatch_cmd(AppCmd::CopySelectedPlain, Some(w), cx);
                         }),
                     )
-                    .child(SharedString::from(self.tr("Plain Text").to_string())),
+                    .child(SharedString::from(self.tr("Copy Plain").to_string())),
             );
         }
 
@@ -3138,13 +3233,12 @@ impl ClipboardView {
     fn render_quick_paste(&mut self, cx: &mut Context<Self>) -> Div {
         let dark = self.is_dark();
         let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
-        let chrome_bg = if dark { 0x252830 } else { 0xF4F5F7 };
-        let border = if dark { 0x353942 } else { 0xD8DCE3 };
+        let chrome_bg = if dark { 0x252830 } else { 0xF5F6F8 };
+        let border = if dark { 0x353942 } else { 0xD2D6DC };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg, 0.45);
-        let accent = 0x2F7CF6u32;
-        let tab_sel_bg = if dark { 0x273954 } else { 0xE6F0FF };
-        let tab_sel_fg = if dark { 0x9BC3FF } else { 0x1B63D8 };
+        let accent = self.accent_color();
+        let (_tab_sel_bg, tab_sel_fg) = self.sel_tint_colors();
 
         let tabs = [
             (SidebarFilter::All, self.tr("All")),
@@ -3155,18 +3249,17 @@ impl ClipboardView {
             (SidebarFilter::SnippetsAll, self.tr("Snippets")),
         ];
 
-        let mut tab_bar = div().flex().items_center().gap(px(self.s(6.0)));
+        let mut tab_bar = div().flex().items_center().gap(px(self.s(14.0)));
         for (i, (filt, lbl)) in tabs.into_iter().enumerate() {
             let active = self.filter == filt;
             tab_bar = tab_bar.child(
                 div()
                     .id(("qp-tab", i))
-                    .px(px(self.s(9.0)))
-                    .py(px(self.s(4.0)))
-                    .rounded(px(5.0))
-                    .bg(rgb(if active { tab_sel_bg } else { chrome_bg }))
-                    .text_size(px(self.s(11.5)))
-                    .text_color(rgb(if active { tab_sel_fg } else { muted }))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(self.s(4.0)))
+                    .pt(px(self.s(2.0)))
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -3177,7 +3270,20 @@ impl ClipboardView {
                             cx.notify();
                         }),
                     )
-                    .child(SharedString::from(lbl.to_string())),
+                    .child(
+                        div()
+                            .px(px(self.s(2.0)))
+                            .text_size(px(self.s(12.0)))
+                            .text_color(rgb(if active { tab_sel_fg } else { muted }))
+                            .child(SharedString::from(lbl.to_string())),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(rgb(if active { accent } else { chrome_bg })),
+                    ),
             );
         }
 
@@ -3284,6 +3390,9 @@ impl ClipboardView {
                 let bounded = prefix_utf8_bytes(&clip.text, 4096);
                 let safe = sanitize_display_text(bounded, true);
                 div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .p(px(self.s(12.0)))
                     .rounded(px(8.0))
                     .bg(rgb(card_bg))
@@ -3291,7 +3400,7 @@ impl ClipboardView {
                     .border_color(rgb(border))
                     .text_size(px(self.s(12.0)))
                     .text_color(rgb(fg))
-                    .child(SharedString::from(truncate_chars(&safe, 260)))
+                    .child(SharedString::from(truncate_chars(&safe, 720)))
             };
 
             let pin_txt = if clip.pinned {
@@ -3354,7 +3463,7 @@ impl ClipboardView {
                                 v.dispatch_cmd(AppCmd::CopySelectedPlain, Some(w), cx);
                             }),
                         )
-                        .child(SharedString::from(self.tr("Paste Plain").to_string())),
+                        .child(SharedString::from(self.tr("Copy Plain").to_string())),
                 );
             }
             btns = btns
@@ -3404,18 +3513,26 @@ impl ClipboardView {
             div()
                 .flex_1()
                 .h_full()
+                .min_h_0()
                 .flex()
                 .flex_col()
+                .justify_between()
                 .p(px(self.s(16.0)))
                 .gap(px(self.s(12.0)))
                 .child(preview_inner)
                 .child(
                     div()
-                        .text_size(px(self.s(11.5)))
-                        .text_color(rgb(muted))
-                        .child(SharedString::from(meta_line)),
+                        .flex()
+                        .flex_col()
+                        .gap(px(self.s(10.0)))
+                        .child(
+                            div()
+                                .text_size(px(self.s(11.5)))
+                                .text_color(rgb(muted))
+                                .child(SharedString::from(meta_line)),
+                        )
+                        .child(btns),
                 )
-                .child(btns)
         } else {
             div()
                 .flex_1()
@@ -3482,61 +3599,48 @@ impl ClipboardView {
             .flex()
             .flex_col()
             .bg(rgb(bg))
+            .border_1()
+            .border_color(rgb(border))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(self.s(8.0)))
                     .px(px(self.s(14.0)))
-                    .py(px(self.s(10.0)))
+                    .pt(px(self.s(12.0)))
+                    .pb(px(self.s(6.0)))
                     .bg(rgb(chrome_bg))
                     .border_b_1()
                     .border_color(rgb(border))
                     .child(
                         div()
+                            .id("qp-search")
+                            .w_full()
                             .flex()
                             .items_center()
                             .gap(px(self.s(8.0)))
+                            .px(px(self.s(11.0)))
+                            .py(px(self.s(7.0)))
+                            .rounded(px(7.0))
+                            .bg(rgb(bg))
+                            .border_1()
+                            .border_color(rgb(accent))
                             .child(
-                                div()
-                                    .id("qp-search")
-                                    .flex_1()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(self.s(8.0)))
-                                    .px(px(self.s(10.0)))
-                                    .py(px(self.s(6.0)))
-                                    .rounded(px(6.0))
-                                    .bg(rgb(bg))
-                                    .border_1()
-                                    .border_color(rgb(accent))
-                                    .child(
-                                        img(clip_icon_image(ClipIcon::Search, 14, muted))
-                                            .w(px(self.s(14.0)))
-                                            .h(px(self.s(14.0))),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(self.s(12.5)))
-                                            .text_color(rgb(if self.search_query.is_empty() {
-                                                muted
-                                            } else {
-                                                fg
-                                            }))
-                                            .child(SharedString::from(search_placeholder)),
-                                    ),
+                                img(clip_icon_image(ClipIcon::Search, 14, muted))
+                                    .w(px(self.s(14.0)))
+                                    .h(px(self.s(14.0))),
                             )
                             .child(
                                 div()
-                                    .px(px(self.s(8.0)))
-                                    .py(px(self.s(4.0)))
-                                    .rounded(px(5.0))
-                                    .bg(rgb(bg))
-                                    .border_1()
-                                    .border_color(rgb(border))
-                                    .text_size(px(self.s(11.0)))
-                                    .text_color(rgb(muted))
-                                    .child(SharedString::from("Alt+Shift+V")),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(self.s(13.0)))
+                                    .text_color(rgb(if self.search_query.is_empty() {
+                                        muted
+                                    } else {
+                                        fg
+                                    }))
+                                    .child(SharedString::from(search_placeholder)),
                             ),
                     )
                     .child(tab_bar),
@@ -3563,7 +3667,7 @@ impl ClipboardView {
         let border = if dark { 0x3D424D } else { 0xD2D6DC };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, card_bg, 0.45);
-        let accent = 0x2F7CF6u32;
+        let accent = self.accent_color();
 
         let card: Div = match self.modal.clone() {
             ModalKind::NewSnippet {
@@ -4149,18 +4253,28 @@ impl ClipboardView {
                 let excl = self.ws.privacy.exclude_passwords;
                 let autostart = self.autostart_enabled;
                 let days = self.ws.privacy.retention_days;
-                let mut ret_row = div().flex().gap(px(self.s(8.0)));
+                let seg_track_bg = if dark { 0x1A1C21 } else { 0xF3F4F6 };
+                let mut ret_row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .p(px(2.0))
+                    .rounded(px(7.0))
+                    .bg(rgb(seg_track_bg))
+                    .border_1()
+                    .border_color(rgb(border));
                 for (d, lbl_key) in [(7u32, "7 days"), (30, "30 days"), (90, "90 days")] {
                     let active = days == d;
                     ret_row = ret_row.child(
                         div()
                             .id(("ret-days", d as usize))
-                            .px(px(self.s(10.0)))
-                            .py(px(self.s(5.0)))
-                            .rounded(px(6.0))
-                            .bg(rgb(if active { accent } else { input_bg }))
-                            .border_1()
-                            .border_color(rgb(if active { accent } else { border }))
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .py(px(self.s(6.0)))
+                            .rounded(px(5.0))
+                            .bg(rgb(if active { accent } else { seg_track_bg }))
                             .text_size(px(self.s(12.0)))
                             .text_color(rgb(if active { 0xFFFFFF } else { fg }))
                             .cursor_pointer()
@@ -4176,32 +4290,71 @@ impl ClipboardView {
                             .child(SharedString::from(self.tr(lbl_key).to_string())),
                     );
                 }
+
+                let render_checkbox = |checked: bool| {
+                    let mut box_el = div()
+                        .flex_shrink_0()
+                        .mt(px(self.s(2.0)))
+                        .w(px(self.s(16.0)))
+                        .h(px(self.s(16.0)))
+                        .rounded(px(4.0))
+                        .bg(rgb(if checked { accent } else { card_bg }))
+                        .border_1()
+                        .border_color(rgb(if checked { accent } else { border }))
+                        .flex()
+                        .items_center()
+                        .justify_center();
+                    if checked {
+                        box_el = box_el.child(
+                            img(clip_icon_image(ClipIcon::Check, 12, 0xFFFFFF))
+                                .w(px(self.s(11.0)))
+                                .h(px(self.s(11.0))),
+                        );
+                    }
+                    box_el
+                };
+
                 div()
-                    .w(px(self.s(440.0)))
+                    .w(px(self.s(480.0)))
                     .flex()
                     .flex_col()
                     .gap(px(self.s(12.0)))
-                    .p(px(self.s(18.0)))
+                    .p(px(self.s(20.0)))
                     .rounded(px(10.0))
                     .bg(rgb(card_bg))
                     .border_1()
                     .border_color(rgb(border))
                     .child(
                         div()
-                            .text_size(px(self.s(15.0)))
-                            .text_color(rgb(fg))
-                            .child(SharedString::from(
-                                self.tr("Privacy & Retention").to_string(),
-                            )),
+                            .flex()
+                            .flex_col()
+                            .gap(px(self.s(3.0)))
+                            .child(
+                                div()
+                                    .text_size(px(self.s(15.5)))
+                                    .text_color(rgb(fg))
+                                    .child(SharedString::from(
+                                        self.tr("Privacy & Retention").to_string(),
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(self.s(11.5)))
+                                    .text_color(rgb(muted))
+                                    .child(SharedString::from(
+                                        self.tr("Control how Clipboard captures and stores history.")
+                                            .to_string(),
+                                    )),
+                            ),
                     )
                     .child(
                         div()
                             .id("priv-toggle-pw")
                             .flex()
-                            .items_center()
+                            .items_start()
                             .gap(px(self.s(10.0)))
-                            .p(px(self.s(10.0)))
-                            .rounded(px(6.0))
+                            .p(px(self.s(11.0)))
+                            .rounded(px(7.0))
                             .bg(rgb(input_bg))
                             .border_1()
                             .border_color(rgb(border))
@@ -4216,23 +4369,34 @@ impl ClipboardView {
                                     cx.notify();
                                 }),
                             )
+                            .child(render_checkbox(excl))
                             .child(
                                 div()
-                                    .w(px(self.s(14.0)))
-                                    .h(px(self.s(14.0)))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(if excl { accent } else { card_bg }))
-                                    .border_1()
-                                    .border_color(rgb(if excl { accent } else { border })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(self.s(12.0)))
-                                    .text_color(rgb(fg))
-                                    .child(SharedString::from(
-                                        self.tr("Exclude passwords and secrets automatically")
-                                            .to_string(),
-                                    )),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(self.s(2.0)))
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(12.5)))
+                                            .text_color(rgb(fg))
+                                            .child(SharedString::from(
+                                                self.tr("Exclude passwords and secrets automatically")
+                                                    .to_string(),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(11.0)))
+                                            .text_color(rgb(muted))
+                                            .child(SharedString::from(
+                                                self.tr(
+                                                    "Skips entries from password managers and sensitive fields.",
+                                                )
+                                                .to_string(),
+                                            )),
+                                    ),
                             ),
                     )
                     .child(
@@ -4241,8 +4405,8 @@ impl ClipboardView {
                             .flex()
                             .items_start()
                             .gap(px(self.s(10.0)))
-                            .p(px(self.s(10.0)))
-                            .rounded(px(6.0))
+                            .p(px(self.s(11.0)))
+                            .rounded(px(7.0))
                             .bg(rgb(input_bg))
                             .border_1()
                             .border_color(rgb(border))
@@ -4254,24 +4418,17 @@ impl ClipboardView {
                                     cx.stop_propagation();
                                 }),
                             )
+                            .child(render_checkbox(autostart))
                             .child(
                                 div()
-                                    .mt(px(self.s(2.0)))
-                                    .w(px(self.s(14.0)))
-                                    .h(px(self.s(14.0)))
-                                    .rounded(px(3.0))
-                                    .bg(rgb(if autostart { accent } else { card_bg }))
-                                    .border_1()
-                                    .border_color(rgb(if autostart { accent } else { border })),
-                            )
-                            .child(
-                                div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(self.s(2.0)))
                                     .child(
                                         div()
-                                            .text_size(px(self.s(12.0)))
+                                            .text_size(px(self.s(12.5)))
                                             .text_color(rgb(fg))
                                             .child(SharedString::from(
                                                 self.tr("Capture clipboard in background at boot")
@@ -4298,31 +4455,34 @@ impl ClipboardView {
                             .gap(px(self.s(6.0)))
                             .child(
                                 div()
-                                    .text_size(px(self.s(11.5)))
+                                    .text_size(px(self.s(10.5)))
                                     .text_color(rgb(muted))
                                     .child(SharedString::from(
-                                        self.tr("Keep unpinned history for").to_string(),
+                                        self.tr("KEEP HISTORY FOR").to_string(),
                                     )),
                             )
                             .child(ret_row),
                     )
                     .child(
                         div()
-                            .text_size(px(self.s(11.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(
-                                self.tr("Clipboard history is stored privately on this computer.")
-                                    .to_string(),
-                            )),
-                    )
-                    .child(
-                        div()
                             .flex()
-                            .justify_end()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(self.s(10.0)))
+                            .border_t_1()
+                            .border_color(rgb(border))
+                            .child(
+                                div()
+                                    .text_size(px(self.s(11.5)))
+                                    .text_color(rgb(muted))
+                                    .child(SharedString::from(
+                                        self.tr("Stored locally on this device.").to_string(),
+                                    )),
+                            )
                             .child(
                                 div()
                                     .id("priv-close")
-                                    .px(px(self.s(14.0)))
+                                    .px(px(self.s(16.0)))
                                     .py(px(self.s(6.0)))
                                     .rounded(px(6.0))
                                     .bg(rgb(accent))
@@ -4453,7 +4613,7 @@ impl Render for ClipboardView {
         let input_bg = if dark { 0x1A1C21 } else { 0xFFFFFF };
         let fg = self.theme.panel_text;
         let muted = lerp_rgb(fg, bg_chrome, 0.45);
-        let accent = 0x2F7CF6u32;
+        let accent = self.accent_color();
 
         // 1. Native Haiku Menu Bar
         let entity = cx.entity().clone();
@@ -4490,56 +4650,8 @@ impl Render for ClipboardView {
             },
         );
 
-        // 2. Clean icon-free Toolbar
-        let seg_filters = [
-            (SidebarFilter::All, self.tr("All")),
-            (SidebarFilter::Kind(ClipKind::Text), self.tr("Text")),
-            (SidebarFilter::Kind(ClipKind::Image), self.tr("Images")),
-            (SidebarFilter::Kind(ClipKind::Link), self.tr("Links")),
-            (SidebarFilter::Kind(ClipKind::Code), self.tr("Code")),
-            (SidebarFilter::Kind(ClipKind::Color), self.tr("Colors")),
-        ];
-        let mut seg_bar = div()
-            .flex()
-            .items_center()
-            .p(px(2.0))
-            .rounded(px(6.0))
-            .bg(rgb(if dark { 0x1E2025 } else { 0xE5E7EB }))
-            .border_1()
-            .border_color(rgb(border));
-
-        for (idx, (filt, lbl)) in seg_filters.into_iter().enumerate() {
-            let active = self.filter == filt;
-            seg_bar = seg_bar.child(
-                div()
-                    .id(("tb-seg", idx))
-                    .px(px(self.s(10.0)))
-                    .py(px(self.s(4.0)))
-                    .rounded(px(5.0))
-                    .bg(rgb(if active {
-                        if dark { 0x353942 } else { 0xFFFFFF }
-                    } else if dark {
-                        0x1E2025
-                    } else {
-                        0xE5E7EB
-                    }))
-                    .text_size(px(self.s(12.0)))
-                    .text_color(rgb(if active { fg } else { muted }))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |v, _ev, _w, cx| {
-                            v.filter = filt.clone();
-                            v.feed_scroll_offset = 0;
-                            v.ensure_valid_selection();
-                            v.rebuild_menus();
-                            cx.notify();
-                        }),
-                    )
-                    .child(SharedString::from(lbl.to_string())),
-            );
-        }
-
+        // 2. Clean Apple x RenkuOS Toolbar (spacious search + Pause + New Snippet;
+        //    unified type filters live cleanly in the left sidebar)
         let search_focused = self.focus_field == FocusField::Search;
         let search_text = if self.search_query.is_empty() {
             if search_focused {
@@ -4579,11 +4691,11 @@ impl Render for ClipboardView {
             .child(
                 div()
                     .id("tb-search")
-                    .w(px(self.s(220.0)))
+                    .w(px(self.s(340.0)))
                     .flex()
                     .items_center()
                     .gap(px(self.s(7.0)))
-                    .px(px(self.s(9.0)))
+                    .px(px(self.s(10.0)))
                     .py(px(self.s(5.0)))
                     .rounded(px(6.0))
                     .bg(rgb(input_bg))
@@ -4608,6 +4720,8 @@ impl Render for ClipboardView {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(self.s(12.0)))
                             .text_color(rgb(if self.search_query.is_empty() && !search_focused {
                                 muted
@@ -4619,7 +4733,6 @@ impl Render for ClipboardView {
                             .child(SharedString::from(search_text)),
                     ),
             )
-            .child(seg_bar)
             .child(
                 div()
                     .flex()
@@ -4802,14 +4915,14 @@ impl Render for ClipboardView {
             root = root.child(backdrop);
         }
 
+        // Floating status toast rendered beneath modal dialogs so confirmation modals stay uncluttered
+        if let Some(toast) = self.render_status_toast() {
+            root = root.child(toast);
+        }
+
         // Modal dialog overlay
         if let Some(modal) = self.render_modal(cx) {
             root = root.child(modal);
-        }
-
-        // Floating status / validation toast rendered strictly above modal-backdrop
-        if let Some(toast) = self.render_status_toast() {
-            root = root.child(toast);
         }
 
         root
@@ -5521,16 +5634,23 @@ mod tests {
                 assert_eq!(view.focus_field, FocusField::Search);
             });
 
-            // Click sidebar "Links" (sb-hist idx 3: x=80, y=225)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 225.0));
+            // Click sidebar "Text" (sb-hist idx 2: x=80, y=190)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 190.0));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Text));
+            });
+
+            // Click sidebar "Links" (sb-hist idx 4: x=80, y=252)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 252.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Link));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
 
-            // Click sidebar first snippet collection (sb-col idx 0: x=80, y=355)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 355.0));
+            // Click sidebar first snippet collection (sb-col idx 0: x=80, y=385)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 385.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(
@@ -5539,7 +5659,7 @@ mod tests {
                 );
             });
 
-            // Click toolbar segmented filter "All" (tb-seg idx 0) via sidebar "All Clips" (x=80, y=120)
+            // Click sidebar "All Clips" (x=80, y=120)
             dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 120.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
@@ -5547,13 +5667,22 @@ mod tests {
                 assert_eq!(view.visible_clip_ids().len(), 5);
             });
 
-            // Click toolbar segmented filter "Colors" (tb-seg idx 5, right side of seg_bar)
-            dispatch_win(cx, win, mouse_down(MouseButton::Left, 650.0, 46.0));
+            // Click sidebar "Colors" (sb-hist idx 6: x=80, y=312)
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 312.0));
             draw_win(cx, win);
             let _ = handle.update(cx, |view, _, _| {
                 assert_eq!(view.filter, SidebarFilter::Kind(ClipKind::Color));
                 assert_eq!(view.visible_clip_ids().len(), 1);
             });
+
+            // Click bottom-left Privacy status card (x=80, y=628) -> opens Privacy modal
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 628.0));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.modal, ModalKind::Privacy);
+                view.close_modal();
+            });
+            draw_win(cx, win);
 
             // Back to All Clips (x=80, y=120)
             dispatch_win(cx, win, mouse_down(MouseButton::Left, 80.0, 120.0));
@@ -5677,6 +5806,17 @@ mod tests {
                 assert!(!view.autostart_enabled);
                 assert!(!is_autostart_enabled_in(&view.launch_dir));
                 assert!(view.format_e2e_marker().contains("autostart=false"));
+            });
+            // Verify relative timestamps localize across French and German catalogs
+            let _ = handle.update(cx, |view, _, _| {
+                let now = view.now_secs;
+                view.catalog = Catalog::load_for_locale(Some("fr"));
+                assert_eq!(view.format_age(now - 120), "il y a 2 min");
+                assert_eq!(view.format_age(now - 7200), "il y a 2 h");
+                assert_eq!(view.format_age(now - 172_800), "il y a 2 j");
+                view.catalog = Catalog::load_for_locale(Some("de"));
+                assert_eq!(view.format_age(now - 180), "vor 3 Min.");
+                view.catalog = Catalog::load_for_locale(Some("en"));
             });
             draw_win(cx, win);
         });

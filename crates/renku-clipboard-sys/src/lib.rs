@@ -18,6 +18,7 @@ pub const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 pub enum NativeClipboardData {
     Empty,
     Concealed,
+    SelfEcho,
     Text {
         text: String,
         source_app: Option<String>,
@@ -90,6 +91,7 @@ pub fn clipboard_read() -> Option<NativeClipboardData> {
         const KIND_TEXT: i32 = 1;
         const KIND_PNG: i32 = 2;
         const KIND_CONCEALED: i32 = 3;
+        const KIND_SELF: i32 = 4;
 
         let mut buf = vec![0u8; 64 * 1024];
         let mut app_buf = [0 as c_char; 128];
@@ -139,6 +141,7 @@ pub fn clipboard_read() -> Option<NativeClipboardData> {
 
         match kind {
             KIND_CONCEALED => Some(NativeClipboardData::Concealed),
+            KIND_SELF => Some(NativeClipboardData::SelfEcho),
             KIND_PNG if !buf.is_empty() => Some(NativeClipboardData::Png {
                 bytes: buf,
                 source_app,

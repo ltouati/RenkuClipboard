@@ -31,6 +31,9 @@ static constexpr int32_t kKindNone = 0;
 static constexpr int32_t kKindText = 1;
 static constexpr int32_t kKindPng = 2;
 static constexpr int32_t kKindConcealed = 3;
+static constexpr int32_t kKindSelf = 4;
+
+static constexpr const char* kSelfEchoMarker = "application/x-vnd.RenkuOS-Clipboard-Self";
 
 // RAII clipboard handle: uses global `be_clipboard` when a BApplication is
 // running, or falls back to a stack-local `BClipboard("system")` for headless
@@ -380,6 +383,16 @@ renku_clipboard_sys_read(
             return 0;
         }
 
+        {
+            type_code selfType = 0;
+            int32 selfCount = 0;
+            if (clip->GetInfo(kSelfEchoMarker, &selfType, &selfCount) == B_OK && selfCount > 0) {
+                *out_kind = kKindSelf;
+                *out_len = 0;
+                return 0;
+            }
+        }
+
         const void* data = nullptr;
         ssize_t size = 0;
         if (clip->FindData("image/png", B_MIME_TYPE, &data, &size) == B_OK
@@ -427,10 +440,14 @@ renku_clipboard_sys_write_text(const char* text, uint32_t len) noexcept
         if (st == B_OK) {
             if (len > 0) {
                 BMessage* clip = scoped.Get()->Data();
-                if (clip != nullptr)
+                if (clip != nullptr) {
+                    static constexpr uint8_t kMarkerByte = 1;
                     st = clip->AddData("text/plain", B_MIME_TYPE, text, len);
-                else
+                    if (st == B_OK)
+                        st = clip->AddData(kSelfEchoMarker, B_MIME_TYPE, &kMarkerByte, 1);
+                } else {
                     st = B_ERROR;
+                }
             }
             if (st == B_OK)
                 st = scoped.Get()->Commit();
@@ -455,10 +472,14 @@ renku_clipboard_sys_write_png(const uint8_t* png_bytes, uint32_t len) noexcept
         status_t st = scoped.Get()->Clear();
         if (st == B_OK) {
             BMessage* clip = scoped.Get()->Data();
-            if (clip != nullptr)
+            if (clip != nullptr) {
+                static constexpr uint8_t kMarkerByte = 1;
                 st = clip->AddData("image/png", B_MIME_TYPE, png_bytes, len);
-            else
+                if (st == B_OK)
+                    st = clip->AddData(kSelfEchoMarker, B_MIME_TYPE, &kMarkerByte, 1);
+            } else {
                 st = B_ERROR;
+            }
             if (st == B_OK)
                 st = scoped.Get()->Commit();
         }
@@ -619,8 +640,11 @@ renku_clipboard_sys_watch_create(void) noexcept
         w->target = BMessenger(w->looper);
         if (!w->target.IsValid() || w->clip->StartWatching(w->target) != B_OK) {
             thread_id tid = w->looper->Thread();
-            if (w->looper->Lock())
+            if (w->looper->Lock()) {
                 w->looper->Quit();
+            } else if (w->target.IsValid()) {
+                (void)w->target.SendMessage(B_QUIT_REQUESTED);
+            }
             if (tid >= 0) {
                 status_t dummy = 0;
                 wait_for_thread(tid, &dummy);
@@ -644,11 +668,6 @@ renku_clipboard_sys_watch_wait(void* handle, uint32_t timeout_ms) noexcept
         if (handle == nullptr)
             return -1;
         RenkuClipboardWatcher* w = static_cast<RenkuClipboardWatcher*>(handle);
-        if (w->signal.changed.exchange(false, std::memory_order_acq_rel)) {
-            // Drain any pending semaphore token without blocking.
-            (void)acquire_sem_etc(w->signal.sem, 1, B_RELATIVE_TIMEOUT, 0);
-            return 1;
-        }
         bigtime_t timeout_us = static_cast<bigtime_t>(timeout_ms) * 1000LL;
         status_t st = acquire_sem_etc(w->signal.sem, 1, B_RELATIVE_TIMEOUT, timeout_us);
         if (st == B_OK) {
@@ -677,8 +696,11 @@ renku_clipboard_sys_watch_destroy(void* handle) noexcept
         }
         if (w->looper != nullptr) {
             thread_id tid = w->looper->Thread();
-            if (w->looper->Lock())
+            if (w->looper->Lock()) {
                 w->looper->Quit();
+            } else if (w->target.IsValid()) {
+                (void)w->target.SendMessage(B_QUIT_REQUESTED);
+            }
             if (tid >= 0) {
                 status_t dummy = 0;
                 wait_for_thread(tid, &dummy);

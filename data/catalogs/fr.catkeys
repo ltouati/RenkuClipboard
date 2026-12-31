@@ -125,3 +125,12 @@ Enable Background Capture at Boot	Menu		Activer la capture en arrière-plan au d
 Disable Background Capture at Boot	Menu		Désactiver la capture en arrière-plan au démarrage
 Capture clipboard in background at boot	Modal		Capturer le presse-papiers en arrière-plan au démarrage
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Enregistre automatiquement chaque copie au démarrage, même lorsque Presse-papiers est fermé.
+Copy Plain	Action		Texte brut
+Background at boot	Status		Actif au démarrage
+Control how Clipboard captures and stores history.	Modal		Choisissez comment Presse-papiers capture et conserve l'historique.
+Skips entries from password managers and sensitive fields.	Modal		Ignore les gestionnaires de mots de passe et les champs sensibles.
+KEEP HISTORY FOR	Modal		CONSERVER L'HISTORIQUE PENDANT
+Stored locally on this device.	Modal		Stocké localement sur cet ordinateur.
+{n}m ago	Time		il y a {n} min
+{n}h ago	Time		il y a {n} h
+{n}d ago	Time		il y a {n} j
