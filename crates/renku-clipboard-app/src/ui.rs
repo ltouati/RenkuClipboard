@@ -3386,6 +3386,44 @@ impl ClipboardView {
                     );
                 }
                 img_box
+            } else if clip.kind == ClipKind::Code {
+                let bounded = prefix_utf8_bytes(&clip.text, 4096);
+                let safe = sanitize_display_text(bounded, true);
+                let mut code_box = div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(self.s(3.0)))
+                    .p(px(self.s(12.0)))
+                    .rounded(px(8.0))
+                    .bg(rgb(card_bg))
+                    .border_1()
+                    .border_color(rgb(border));
+                for (ln, line) in safe.lines().take(14).enumerate() {
+                    code_box = code_box.child(
+                        div()
+                            .flex()
+                            .gap(px(self.s(10.0)))
+                            .text_size(px(self.s(11.5)))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(self.s(18.0)))
+                                    .text_color(rgb(muted))
+                                    .child(SharedString::from((ln + 1).to_string())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(rgb(fg))
+                                    .child(SharedString::from(truncate_chars(line, 120))),
+                            ),
+                    );
+                }
+                code_box
             } else {
                 let bounded = prefix_utf8_bytes(&clip.text, 4096);
                 let safe = sanitize_display_text(bounded, true);
@@ -3578,7 +3616,7 @@ impl ClipboardView {
                     .items_center()
                     .gap(px(self.s(5.0)))
                     .child(
-                        img(clip_icon_image(ClipIcon::Lock, 12, muted))
+                        img(clip_icon_image(ClipIcon::Check, 12, 0x22A055))
                             .w(px(self.s(12.0)))
                             .h(px(self.s(12.0))),
                     )

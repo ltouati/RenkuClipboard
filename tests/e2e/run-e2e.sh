@@ -188,10 +188,20 @@ case_live_background_poller() {
   rm -rf "$PDIR" && mkdir -p "$PDIR"
   chmod 0700 "$PDIR"
 
-  "$APP" --data-dir "$PDIR" --light --locale en < /dev/null > /tmp/clip_poller.log 2>&1 &
+  # Wait for ClipboardView::new() to initialize last_sys_count and start the poller
+  # before copying so slow QEMU software rendering never races the initial count.
+  local P_ACTIONS="$WORK/actions/poller_ready.actions"
+  rm -f "$WORK/markers/m_poller_ready.txt"
+  cat > "$P_ACTIONS" <<EOF
+sleep 400
+marker $WORK/markers/m_poller_ready.txt
+EOF
+
+  "$APP" --data-dir "$PDIR" --light --locale en --e2e-actions "$P_ACTIONS" < /dev/null > /tmp/clip_poller.log 2>&1 &
   local pid=$!
   e2e_wait_proc "apps/Clipboard" 15
-  sleep 1.2
+  wait_marker "$WORK/markers/m_poller_ready.txt" 20
+  grep -q "poller=true" "$WORK/markers/m_poller_ready.txt"
 
   local payload="RenkuClipboard Live Poller E2E 2026"
   "$SYS_CLIP" -c "$payload"
