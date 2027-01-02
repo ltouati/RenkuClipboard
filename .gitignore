@@ -6,4 +6,5 @@ __pycache__/
 *.hpkg.sha256
 *.rsrc
 *.png
+!docs/screenshots/*.png
 *.jpg
