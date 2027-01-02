@@ -38,15 +38,7 @@ Source Code	Kind		Source Code
 PNG Image	Kind		PNG Image
 Web Link	Kind		Web Link
 Color Swatch	Kind		Color Swatch
-HISTORY	Sidebar		HISTORY
-SNIPPETS	Sidebar		SNIPPETS
-PINNED	Feed		PINNED
-TODAY	Feed		TODAY
-EARLIER	Feed		EARLIER
-QUICK TRANSFORMS	Inspector		QUICK TRANSFORMS
-DETAILS	Inspector		DETAILS
 Search clipboard history…	Toolbar		Search clipboard history…
-Type to filter clipboard history…	QuickPaste		Type to filter clipboard history…
 Pause	Toolbar		Pause
 Resume	Toolbar		Resume
 + New Snippet	Toolbar		+ New Snippet
@@ -54,35 +46,35 @@ Resume	Toolbar		Resume
 Capturing	Status		Capturing
 Paused	Status		Paused
 Passwords excluded	Status		Passwords excluded
+Passwords included	Status		Passwords included
 item	Status		item
 items	Status		items
 Pin	Action		Pin
 Unpin	Action		Unpin
 Snippet	Action		Snippet
-Paste Plain	Action		Paste Plain
 Edit Text	Action		Edit Text
 Open Full Window	Action		Open Full Window
+Clear Search	Action		Clear Search
+Show All Clips	Action		Show All Clips
 Trim Whitespace	Transform		Trim Whitespace
 UPPERCASE	Transform		UPPERCASE
 lowercase	Transform		lowercase
 Format JSON	Transform		Format JSON
 URL Decode	Transform		URL Decode
 One Line	Transform		One Line
-Type	Inspector		Type
-Length	Inspector		Length
-Captured	Inspector		Captured
 Collection	Inspector		Collection
-Source	Inspector		Source
-Dimensions	Inspector		Dimensions
 characters	Inspector		characters
 line	Inspector		line
 lines	Inspector		lines
 Copied to clipboard	Status		Copied to clipboard
 Copied plain text	Status		Copied plain text
 Transformed and copied	Status		Transformed and copied
-Enter Copy  ·  Shift+Enter Plain Text	Footer		Enter Copy  ·  Shift+Enter Plain Text
-Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close
+Transformed text exceeds limit	Status		Transformed text exceeds limit
+Not valid JSON	Status		Not valid JSON
+Could not format JSON.	Status		Could not format JSON.
+Decoded bytes are not valid UTF-8	Status		Decoded bytes are not valid UTF-8
 No clips match your filter.	Empty		No clips match your filter.
+No clips yet.	Empty		No clips yet.
 Copy text, links, code, colors, or images to build your clipboard history.	Empty		Copy text, links, code, colors, or images to build your clipboard history.
 Select a clip to preview details and quick transforms.	Empty		Select a clip to preview details and quick transforms.
 New Snippet	Modal		New Snippet
@@ -93,11 +85,9 @@ Add Collection	Modal		Add Collection
 Edit Clip Text	Modal		Edit Clip Text
 Privacy & Retention	Modal		Privacy & Retention
 Exclude passwords and secrets automatically	Modal		Exclude passwords and secrets automatically
-Keep unpinned history for	Modal		Keep unpinned history for
 7 days	Modal		7 days
 30 days	Modal		30 days
 90 days	Modal		90 days
-Excluded apps	Modal		Excluded apps
 Save	Modal		Save
 Cancel	Modal		Cancel
 Create	Modal		Create
@@ -106,6 +96,19 @@ Close	Modal		Close
 About Clipboard	Help		About Clipboard
 Keyboard Shortcuts	Help		Keyboard Shortcuts
 Clipboard history is stored privately on this computer.	Modal		Clipboard history is stored privately on this computer.
+Version {v}	Help		Version {v}
+Focus search	Help		Focus search
+Navigate clips	Help		Navigate clips
+Quick pick visible item	Help		Quick pick visible item
+Filter by category	Help		Filter by category
+Title and content are required.	Modal		Title and content are required.
+Snippet exceeds maximum allowed size.	Modal		Snippet exceeds maximum allowed size.
+Text cannot be empty.	Modal		Text cannot be empty.
+Text exceeds maximum allowed size.	Modal		Text exceeds maximum allowed size.
+Cannot edit text of an image clip.	Modal		Cannot edit text of an image clip.
+Collection name cannot be empty.	Modal		Collection name cannot be empty.
+A collection with that name already exists.	Modal		A collection with that name already exists.
+Maximum number of collections reached.	Modal		Maximum number of collections reached.
 Just now	Time		Just now
 Copy HEX	Action		Copy HEX
 Copy RGB	Action		Copy RGB
@@ -125,6 +128,13 @@ Enable Background Capture at Boot	Menu		Enable Background Capture at Boot
 Disable Background Capture at Boot	Menu		Disable Background Capture at Boot
 Capture clipboard in background at boot	Modal		Capture clipboard in background at boot
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Records every copy automatically at boot, even when Clipboard is closed.
+Background clipboard capture enabled at boot	Status		Background clipboard capture enabled at boot
+Background clipboard capture at boot disabled	Status		Background clipboard capture at boot disabled
+Background capture disabled, but the watcher did not stop in time.	Status		Background capture disabled, but the watcher did not stop in time.
+Could not update background capture setting.	Status		Could not update background capture setting.
+Global shortcut Alt+Shift+V installed	Status		Global shortcut Alt+Shift+V installed
+Global shortcut Alt+Shift+V is only available on RenkuOS	Status		Global shortcut Alt+Shift+V is only available on RenkuOS
+Could not install global shortcut	Status		Could not install global shortcut
 Copy Plain	Action		Copy Plain
 Background at boot	Status		Background at boot
 Control how Clipboard captures and stores history.	Modal		Control how Clipboard captures and stores history.

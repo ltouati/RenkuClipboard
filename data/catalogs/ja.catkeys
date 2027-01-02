@@ -38,15 +38,7 @@ Source Code	Kind		ソースコード
 PNG Image	Kind		PNG画像
 Web Link	Kind		Webリンク
 Color Swatch	Kind		カラー見本
-HISTORY	Sidebar		履歴
-SNIPPETS	Sidebar		スニペット
-PINNED	Feed		ピン留め
-TODAY	Feed		今日
-EARLIER	Feed		以前
-QUICK TRANSFORMS	Inspector		クイック変換
-DETAILS	Inspector		詳細
 Search clipboard history…	Toolbar		クリップボード履歴を検索…
-Type to filter clipboard history…	QuickPaste		入力して履歴を絞り込み…
 Pause	Toolbar		一時停止
 Resume	Toolbar		再開
 + New Snippet	Toolbar		+ 新規スニペット
@@ -54,35 +46,35 @@ Resume	Toolbar		再開
 Capturing	Status		記録中
 Paused	Status		一時停止中
 Passwords excluded	Status		パスワードを除外
+Passwords included	Status		パスワードを含む
 item	Status		件
 items	Status		件
 Pin	Action		ピン留め
 Unpin	Action		ピン解除
 Snippet	Action		スニペット
-Paste Plain	Action		プレーンテキスト
 Edit Text	Action		編集
 Open Full Window	Action		メイン画面を開く
+Clear Search	Action		検索をクリア
+Show All Clips	Action		すべて表示
 Trim Whitespace	Transform		空白を削除
 UPPERCASE	Transform		大文字
 lowercase	Transform		小文字
 Format JSON	Transform		JSON整形
 URL Decode	Transform		URLデコード
 One Line	Transform		1行に結合
-Type	Inspector		種類
-Length	Inspector		長さ
-Captured	Inspector		記録日時
 Collection	Inspector		コレクション
-Source	Inspector		取得元
-Dimensions	Inspector		サイズ
 characters	Inspector		文字
 line	Inspector		行
 lines	Inspector		行
 Copied to clipboard	Status		クリップボードにコピーしました
 Copied plain text	Status		プレーンテキストをコピーしました
 Transformed and copied	Status		変換してコピーしました
-Enter Copy  ·  Shift+Enter Plain Text	Footer		Enter コピー  ·  Shift+Enter プレーンテキスト
-Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		上下 移動  ·  Enter コピー  ·  Shift+Enter プレーン  ·  1-9 直接選択  ·  Esc 閉じる
+Transformed text exceeds limit	Status		変換後のテキストが上限を超えています
+Not valid JSON	Status		有効なJSONではありません
+Could not format JSON.	Status		JSONを整形できませんでした。
+Decoded bytes are not valid UTF-8	Status		デコード結果が有効なUTF-8ではありません
 No clips match your filter.	Empty		条件に一致するクリップがありません。
+No clips yet.	Empty		クリップはまだありません。
 Copy text, links, code, colors, or images to build your clipboard history.	Empty		テキスト、リンク、コード、色、画像をコピーすると履歴に記録されます。
 Select a clip to preview details and quick transforms.	Empty		クリップを選択すると詳細とクイック変換が表示されます。
 New Snippet	Modal		新規スニペット
@@ -93,11 +85,9 @@ Add Collection	Modal		コレクションを追加
 Edit Clip Text	Modal		クリップを編集
 Privacy & Retention	Modal		プライバシーと保存期間
 Exclude passwords and secrets automatically	Modal		パスワードや秘密鍵を自動で除外する
-Keep unpinned history for	Modal		ピン留め以外の履歴を保持
 7 days	Modal		7日間
 30 days	Modal		30日間
 90 days	Modal		90日間
-Excluded apps	Modal		除外するアプリ
 Save	Modal		保存
 Cancel	Modal		キャンセル
 Create	Modal		作成
@@ -106,6 +96,19 @@ Close	Modal		閉じる
 About Clipboard	Help		クリップボードについて
 Keyboard Shortcuts	Help		キーボードショートカット
 Clipboard history is stored privately on this computer.	Modal		履歴はこのコンピュータ内にプライベート保存されます。
+Version {v}	Help		バージョン {v}
+Focus search	Help		検索にフォーカス
+Navigate clips	Help		クリップを選択移動
+Quick pick visible item	Help		表示中の項目を素早く選択
+Filter by category	Help		カテゴリで絞り込み
+Title and content are required.	Modal		タイトルと内容は必須です。
+Snippet exceeds maximum allowed size.	Modal		スニペットが最大サイズを超えています。
+Text cannot be empty.	Modal		テキストを入力してください。
+Text exceeds maximum allowed size.	Modal		テキストが最大サイズを超えています。
+Cannot edit text of an image clip.	Modal		画像クリップのテキストは編集できません。
+Collection name cannot be empty.	Modal		コレクション名を入力してください。
+A collection with that name already exists.	Modal		同じ名前のコレクションが既に存在します。
+Maximum number of collections reached.	Modal		コレクション数の上限に達しました。
 Just now	Time		たった今
 Copy HEX	Action		HEXをコピー
 Copy RGB	Action		RGBをコピー
@@ -125,6 +128,13 @@ Enable Background Capture at Boot	Menu		起動時のバックグラウンド記�
 Disable Background Capture at Boot	Menu		起動時のバックグラウンド記録を無効にする
 Capture clipboard in background at boot	Modal		起動時にバックグラウンドでクリップボードを記録
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		クリップボードが閉じていても起動時からすべてのコピーを自動記録します。
+Background clipboard capture enabled at boot	Status		起動時のバックグラウンド記録を有効にしました
+Background clipboard capture at boot disabled	Status		起動時のバックグラウンド記録を無効にしました
+Background capture disabled, but the watcher did not stop in time.	Status		記録を無効にしましたが、バックグラウンド監視の停止がタイムアウトしました。
+Could not update background capture setting.	Status		バックグラウンド記録の設定を更新できませんでした。
+Global shortcut Alt+Shift+V installed	Status		グローバルショートカット Alt+Shift+V を登録しました
+Global shortcut Alt+Shift+V is only available on RenkuOS	Status		グローバルショートカット Alt+Shift+V は RenkuOS でのみ利用できます
+Could not install global shortcut	Status		グローバルショートカットを登録できませんでした
 Copy Plain	Action		テキストでコピー
 Background at boot	Status		起動時に記録中
 Control how Clipboard captures and stores history.	Modal		クリップボードの記録と保存方法を設定します。

@@ -300,18 +300,17 @@ pub fn set_background_capture_in(
         renku_clipboard_core::fs_util::default_data_dir()
     };
     if enabled {
-        let script = install_autostart_in(launch_dir, bin_path, opt_dir)?;
+        let _script = install_autostart_in(launch_dir, bin_path, opt_dir)?;
         if manage_process {
             spawn_daemon_background(bin_path, opt_dir)?;
         }
-        Ok(format!(
-            "Background clipboard capture enabled at boot ({})",
-            script.display()
-        ))
+        Ok("Background clipboard capture enabled at boot".to_string())
     } else {
         let _ = uninstall_autostart_in(launch_dir)?;
         if manage_process && is_daemon_running(&effective_data_dir) && !stop_daemon(&effective_data_dir)? {
-            return Err("autostart disabled, but background watcher did not stop in time".to_string());
+            return Err(
+                "Background capture disabled, but the watcher did not stop in time.".to_string(),
+            );
         }
         Ok("Background clipboard capture at boot disabled".to_string())
     }
@@ -439,6 +438,31 @@ mod tests {
         assert!(uninstall_autostart_in(&launch_dir).unwrap());
         assert!(!is_autostart_enabled_in(&launch_dir));
         assert!(!uninstall_autostart_in(&launch_dir).unwrap());
+
+        // User-facing toggle messages must not expose raw filesystem paths
+        let data_dir = root.join("data");
+        let msg_on = set_background_capture_in(
+            &launch_dir,
+            "/boot/system/bin/renku-clipboard",
+            &data_dir,
+            false,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(msg_on, "Background clipboard capture enabled at boot");
+        assert!(!msg_on.contains('/'));
+        let msg_off = set_background_capture_in(
+            &launch_dir,
+            "/boot/system/bin/renku-clipboard",
+            &data_dir,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(msg_off, "Background clipboard capture at boot disabled");
+        assert!(!msg_off.contains('/'));
 
         // Reject symlinked script on install & uninstall
         let decoy = root.join("decoy");

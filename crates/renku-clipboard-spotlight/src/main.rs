@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use renku_clipboard_core::fs_util::{default_data_dir, validate_abs_path};
+use renku_clipboard_core::i18n::Catalog;
 use renku_clipboard_core::model::{ClipKind, SidebarFilter};
 use renku_clipboard_core::store::ClipboardStore;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,16 @@ fn strip_trigger_prefix(raw: &str) -> &str {
     trimmed
 }
 
-fn query_items(data_dir: &Path, raw_query: &str) -> Vec<serde_json::Value> {
+fn manifest_json(catalog: &Catalog) -> serde_json::Value {
+    serde_json::json!({
+        "id": "renku-clipboard",
+        "name": catalog.tr("Clipboard"),
+        "version": "0.1.0",
+        "triggers": ["clip", "clipboard", "paste", "snippet"]
+    })
+}
+
+fn query_items(data_dir: &Path, raw_query: &str, catalog: &Catalog) -> Vec<serde_json::Value> {
     let store = ClipboardStore::new(data_dir.to_path_buf());
     let Ok(ws) = store.load() else {
         return Vec::new();
@@ -37,17 +47,27 @@ fn query_items(data_dir: &Path, raw_query: &str) -> Vec<serde_json::Value> {
 
     let mut out = Vec::new();
     for clip in ws.filtered_clips(&filter, stripped).into_iter().take(10) {
-        let subtitle = if let Some(col_id) = &clip.snippet_collection {
-            let col = ws.collection_name(col_id).unwrap_or("Snippet");
-            format!("Snippet · {col}")
+        let title = if clip.kind == ClipKind::Image && clip.text.trim().is_empty() {
+            if let (Some(w), Some(h)) = (clip.image_width, clip.image_height) {
+                format!("{} ({w}×{h})", catalog.tr("Image"))
+            } else {
+                catalog.tr("Image").to_string()
+            }
         } else {
-            clip.kind.label_key().to_string()
+            clip.preview_title()
+        };
+        let subtitle = if let Some(col_id) = &clip.snippet_collection {
+            let col_raw = ws.collection_name(col_id).unwrap_or("Snippet");
+            let col = catalog.tr(col_raw);
+            format!("{} · {col}", catalog.tr("Snippet"))
+        } else {
+            catalog.tr(clip.kind.label_key()).to_string()
         };
         out.push(serde_json::json!({
             "id": format!("clip:{}", clip.id),
-            "title": clip.preview_title(),
+            "title": title,
             "subtitle": subtitle,
-            "category": "Clipboard",
+            "category": catalog.tr("Clipboard"),
             "action": "copy_clip",
             "payload": clip.id
         }));
@@ -93,6 +113,7 @@ fn execute_action(data_dir: &Path, action: &str, payload: &str) -> Result<String
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut data_dir: Option<PathBuf> = None;
+    let mut locale: Option<String> = None;
     let mut manifest = false;
     let mut query: Option<String> = None;
     let mut execute: Option<String> = None;
@@ -104,6 +125,14 @@ fn main() {
             "--manifest" => {
                 manifest = true;
                 i += 1;
+            }
+            "--locale" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("[ERROR] missing value for --locale");
+                    std::process::exit(1);
+                };
+                locale = Some(v.clone());
+                i += 2;
             }
             "--data-dir" => {
                 let Some(v) = args.get(i + 1) else {
@@ -150,16 +179,10 @@ fn main() {
         }
     }
 
+    let catalog = Catalog::load_for_locale(locale.as_deref());
+
     if manifest {
-        println!(
-            "{}",
-            serde_json::json!({
-                "id": "renku-clipboard",
-                "name": "Clipboard",
-                "version": "0.1.0",
-                "triggers": ["clip", "clipboard", "paste", "snippet"]
-            })
-        );
+        println!("{}", manifest_json(&catalog));
         return;
     }
 
@@ -178,7 +201,7 @@ fn main() {
     let q = query.as_deref().unwrap_or("");
     println!(
         "{}",
-        serde_json::to_string(&serde_json::json!({ "results": query_items(&dir, q) }))
+        serde_json::to_string(&serde_json::json!({ "results": query_items(&dir, q, &catalog) }))
             .unwrap_or_default()
     );
 }
@@ -188,7 +211,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spotlight_queries_case_insensitive_triggers_and_rejects_unknown_action() {
+    fn spotlight_queries_case_insensitive_triggers_localizes_and_rejects_unknown_action() {
         let dir = std::env::temp_dir().join("renku_clip_spotlight_test");
         let _ = std::fs::remove_dir_all(&dir);
         let store = ClipboardStore::new(dir.clone());
@@ -201,22 +224,40 @@ mod tests {
             _ => unreachable!(),
         };
         store
+            .record_text(&mut ws, "Bonjour RenkuOS", Some("Notes"), false, 1000)
+            .unwrap();
+        store
             .add_snippet(
                 &mut ws,
                 "Deploy".to_string(),
                 "ssh host update".to_string(),
-                renku_clipboard_core::model::DEFAULT_COLLECTION_ID.to_string(),
+                "col-work-replies".to_string(),
                 1001,
             )
             .unwrap();
 
-        let res = query_items(&dir, "CLIP cargo");
+        let en = Catalog::load_for_locale(Some("en"));
+        let res = query_items(&dir, "CLIP cargo", &en);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0]["payload"], id);
+        assert_eq!(res[0]["category"], "Clipboard");
 
-        let snips = query_items(&dir, "Snippet Deploy");
+        let snips = query_items(&dir, "Snippet Deploy", &en);
         assert_eq!(snips.len(), 1);
         assert_eq!(snips[0]["title"], "Deploy");
+        assert_eq!(snips[0]["subtitle"], "Snippet · Work Replies");
+
+        // Verify French localization of manifest, category, and snippet/kind subtitles
+        let fr = Catalog::load_for_locale(Some("fr"));
+        assert_eq!(manifest_json(&fr)["name"], "Presse-papiers");
+        let res_fr = query_items(&dir, "CLIP cargo", &fr);
+        assert_eq!(res_fr[0]["category"], "Presse-papiers");
+        assert_eq!(res_fr[0]["subtitle"], "Code");
+        let text_fr = query_items(&dir, "CLIP Bonjour", &fr);
+        assert_eq!(text_fr[0]["subtitle"], "Texte brut");
+        let snips_fr = query_items(&dir, "Snippet Deploy", &fr);
+        assert_eq!(snips_fr[0]["category"], "Presse-papiers");
+        assert_eq!(snips_fr[0]["subtitle"], "Extrait · Réponses pro");
 
         let exec = execute_action(&dir, "copy_clip", &id).unwrap();
         assert!(exec.contains("\"ok\":true"));

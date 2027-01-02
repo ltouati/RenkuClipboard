@@ -14,9 +14,9 @@ use crate::notify::NotifyReaper;
 use crate::shortcuts::install_clipboard_shortcuts;
 use gpui::{
     AnyElement, AnyWindowHandle, AppContext, Context, Div, FocusHandle, Focusable, ImageSource,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Stateful, Styled, Window, div,
-    img, px, rgb, rgba, size,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString,
+    Stateful, Styled, Task, Window, div, img, px, rgb, rgba, size,
 };
 use renku_clipboard_core::classify::parse_color;
 use renku_clipboard_core::fs_util::{
@@ -36,13 +36,15 @@ use renku_clipboard_sys::{
     clipboard_write_text,
 };
 use renku_kit::{
-    HaikuTheme, MenuBarState, MenuItem, TopMenu, drain_evicted_aa_images, renku_menu_bar_backdrop,
-    renku_menu_bar_interactive, renku_popup_menu_items,
+    CaretBlinkState, HaikuTheme, MenuBarState, MenuItem, ScrollBarState, TopMenu,
+    drain_evicted_aa_images, renku_menu_bar_backdrop, renku_menu_bar_interactive,
+    renku_popup_menu_items, renku_vertical_scrollbar,
 };
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 const MAX_FEED_RENDER_ROWS: usize = 200;
@@ -52,6 +54,8 @@ const MAX_DISPLAY_SANITIZE_BYTES: usize = 16 * 1024;
 const MAX_SEARCH_BYTES: usize = 512;
 const MAX_SNIPPET_TITLE_BYTES: usize = 256;
 const MAX_COLLECTION_NAME_BYTES: usize = 128;
+const TOAST_AUTO_DISMISS_DURATION: Duration = Duration::from_secs(4);
+const IDLE_DISK_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum E2eAction {
@@ -133,6 +137,8 @@ enum AppCmd {
     ClearUnpinned,
     ClearAll,
     OpenPrivacyModal,
+    OpenShortcutsModal,
+    OpenAboutModal,
     FocusSearch,
     FilterAll,
     FilterPinned,
@@ -183,6 +189,8 @@ enum ModalKind {
         action: ConfirmAction,
     },
     Privacy,
+    Shortcuts,
+    About,
 }
 
 #[derive(Debug, Clone)]
@@ -211,12 +219,17 @@ pub struct ClipboardView {
     search_query: String,
     selected_clip_id: Option<String>,
     feed_scroll_offset: usize,
+    feed_scrollbar: ScrollBarState,
+    feed_scrollbar_travel_px: f32,
     focus_field: FocusField,
+    caret_blink: CaretBlinkState,
     menu_state: MenuBarState,
     menu_cmds: Vec<Vec<Option<AppCmd>>>,
     context_menu: Option<ContextMenuState>,
     modal: ModalKind,
     status_toast: Option<String>,
+    toast_seq: u64,
+    toast_clear_task: Option<Task<()>>,
     last_sys_count: Option<u32>,
     last_written_hash: Option<String>,
     image_cache: HashMap<String, CachedPng>,
@@ -224,9 +237,17 @@ pub struct ClipboardView {
     evicted_images: Vec<Arc<RenderImage>>,
     now_secs: u64,
     poller_started: bool,
+    poller_stop: Arc<AtomicBool>,
     launch_dir: PathBuf,
     autostart_enabled: bool,
     notify_reaper: NotifyReaper,
+}
+
+impl Drop for ClipboardView {
+    fn drop(&mut self) {
+        self.poller_stop.store(true, Ordering::Relaxed);
+        self.caret_blink.disarm();
+    }
 }
 
 fn lerp_rgb(a: u32, b: u32, t: f32) -> u32 {
@@ -282,16 +303,21 @@ impl ClipboardView {
             search_query: String::new(),
             selected_clip_id: None,
             feed_scroll_offset: 0,
+            feed_scrollbar: ScrollBarState::new(),
+            feed_scrollbar_travel_px: 0.0,
             focus_field: if cfg.mode == WindowMode::QuickPaste {
                 FocusField::Search
             } else {
                 FocusField::None
             },
+            caret_blink: CaretBlinkState::new(),
             menu_state: MenuBarState::new(Vec::new()),
             menu_cmds: Vec::new(),
             context_menu: None,
             modal: ModalKind::None,
             status_toast: None,
+            toast_seq: 0,
+            toast_clear_task: None,
             last_sys_count: clipboard_system_count(),
             last_written_hash: None,
             image_cache: HashMap::new(),
@@ -299,6 +325,7 @@ impl ClipboardView {
             evicted_images: Vec::new(),
             now_secs,
             poller_started: false,
+            poller_stop: Arc::new(AtomicBool::new(false)),
             launch_dir,
             autostart_enabled,
             notify_reaper: NotifyReaper::default(),
@@ -330,24 +357,237 @@ impl ClipboardView {
             return;
         }
         self.poller_started = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(350))
-                    .await;
-                let keep_going = this
-                    .update(cx, |v, cx| {
-                        if v.mode == WindowMode::Main {
-                            v.poll_system_clipboard(cx);
+        self.poller_stop.store(false, Ordering::Relaxed);
+
+        if cfg!(target_os = "haiku") && !cfg!(test) {
+            let stop = self.poller_stop.clone();
+            let store = self.store.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+            std::thread::spawn(move || {
+                use renku_clipboard_sys::ClipboardWatcher;
+                let mut watcher = ClipboardWatcher::start();
+                let mut last_retry = std::time::Instant::now();
+                let mut last_count = clipboard_system_count();
+                let mut last_stamp = store.history_stamp();
+                while !stop.load(Ordering::Relaxed) {
+                    if watcher.is_none() && last_retry.elapsed() >= Duration::from_secs(30) {
+                        watcher = ClipboardWatcher::start();
+                        last_retry = std::time::Instant::now();
+                    }
+                    let woke = if let Some(ref w) = watcher {
+                        w.wait_for_change(2_000)
+                    } else {
+                        std::thread::sleep(Duration::from_secs(2));
+                        false
+                    };
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let cur_count = clipboard_system_count();
+                    let cur_stamp = store.history_stamp();
+                    if woke || cur_count != last_count || cur_stamp != last_stamp {
+                        last_count = cur_count;
+                        last_stamp = cur_stamp;
+                        let _ = tx.try_send(());
+                    }
+                }
+            });
+
+            let stop_async = self.poller_stop.clone();
+            cx.spawn(async move |this, cx| {
+                let rx = Arc::new(std::sync::Mutex::new(rx));
+                while !stop_async.load(Ordering::Relaxed) {
+                    let rx_bg = rx.clone();
+                    let signaled = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let guard = rx_bg.lock().ok()?;
+                            match guard.recv_timeout(IDLE_DISK_POLL_INTERVAL) {
+                                Ok(()) => Some(true),
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Some(false),
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+                            }
+                        })
+                        .await;
+                    let Some(has_event) = signaled else {
+                        break;
+                    };
+                    if this.upgrade().is_none() {
+                        stop_async.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if has_event {
+                        let keep_going = this
+                            .update(cx, |v, cx| {
+                                if v.mode == WindowMode::Main {
+                                    v.poll_system_clipboard(cx);
+                                }
+                            })
+                            .is_ok();
+                        if !keep_going {
+                            stop_async.store(true, Ordering::Relaxed);
+                            break;
                         }
-                    })
-                    .is_ok();
-                if !keep_going {
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
+
+        // Non-Haiku host (and unit tests): coarse 5s disk-stamp watcher that never
+        // wakes the UI thread while idle.
+        let store = self.store.clone();
+        let stop = self.poller_stop.clone();
+        let mut last_seen_stamp = self.last_history_stamp;
+        cx.spawn(async move |this, cx| {
+            while !stop.load(Ordering::Relaxed) {
+                cx.background_executor()
+                    .timer(IDLE_DISK_POLL_INTERVAL)
+                    .await;
+                if stop.load(Ordering::Relaxed) || this.upgrade().is_none() {
                     break;
+                }
+                let cur_stamp = store.history_stamp();
+                if cur_stamp != last_seen_stamp {
+                    last_seen_stamp = cur_stamp;
+                    let keep_going = this
+                        .update(cx, |v, cx| {
+                            if v.mode == WindowMode::Main {
+                                v.poll_system_clipboard(cx);
+                            }
+                        })
+                        .is_ok();
+                    if !keep_going {
+                        break;
+                    }
                 }
             }
         })
         .detach();
+    }
+
+    fn set_status_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.set_status_toast_with_duration(msg, TOAST_AUTO_DISMISS_DURATION, cx);
+    }
+
+    fn set_status_toast_with_duration(
+        &mut self,
+        msg: impl Into<String>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.status_toast = Some(msg.into());
+        self.toast_clear_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.toast_seq == seq && v.status_toast.is_some() {
+                    v.status_toast = None;
+                    v.toast_clear_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn clear_status_toast(&mut self) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.status_toast = None;
+        self.toast_clear_task = None;
+    }
+
+    fn is_text_input_focused(&self) -> bool {
+        if self.mode == WindowMode::QuickPaste {
+            return true;
+        }
+        match self.modal {
+            ModalKind::None => self.focus_field == FocusField::Search,
+            ModalKind::NewSnippet { .. } => {
+                matches!(
+                    self.focus_field,
+                    FocusField::SnippetTitle | FocusField::SnippetBody
+                )
+            }
+            ModalKind::EditText { .. } => self.focus_field == FocusField::EditClipText,
+            ModalKind::AddCollection { .. } => self.focus_field == FocusField::CollectionName,
+            ModalKind::ConfirmAction { .. }
+            | ModalKind::Privacy
+            | ModalKind::Shortcuts
+            | ModalKind::About => false,
+        }
+    }
+
+    fn set_focus_field(&mut self, field: FocusField) {
+        self.focus_field = field;
+        if self.is_text_input_focused() {
+            self.caret_blink.reset();
+        } else {
+            self.caret_blink.disarm();
+        }
+    }
+
+    fn has_active_filter(&self) -> bool {
+        !self.search_query.is_empty() || self.filter != SidebarFilter::All
+    }
+
+    fn reset_search_and_filter(&mut self) {
+        self.search_query.clear();
+        self.filter = SidebarFilter::All;
+        self.feed_scroll_offset = 0;
+        self.ensure_valid_selection();
+        self.rebuild_menus();
+    }
+
+    fn footer_privacy_status(&self) -> (ClipIcon, u32, &'static str) {
+        let dark = self.is_dark();
+        let ok_green = if dark { 0x4ADE80 } else { 0x2E7D32 };
+        let warn_amber = if dark { 0xFBBF24 } else { 0xB45309 };
+
+        if self.ws.privacy.paused {
+            (ClipIcon::Pause, warn_amber, "Paused")
+        } else if !self.ws.privacy.exclude_passwords {
+            (ClipIcon::Lock, warn_amber, "Passwords included")
+        } else if self.autostart_enabled {
+            (ClipIcon::Check, ok_green, "Background at boot")
+        } else {
+            (ClipIcon::Check, ok_green, "Passwords excluded")
+        }
+    }
+
+    fn localize_error(&self, raw: &str) -> String {
+        match raw {
+            "Not valid JSON" => self.tr("Not valid JSON").to_string(),
+            "Decoded bytes are not valid UTF-8" => {
+                self.tr("Decoded bytes are not valid UTF-8").to_string()
+            }
+            "text cannot be empty" => self.tr("Text cannot be empty.").to_string(),
+            "cannot edit text of an image clip" => {
+                self.tr("Cannot edit text of an image clip.").to_string()
+            }
+            "collection name cannot be empty" => {
+                self.tr("Collection name cannot be empty.").to_string()
+            }
+            "snippet title cannot be empty" | "snippet body cannot be empty" => {
+                self.tr("Title and content are required.").to_string()
+            }
+            other if other.starts_with("Failed to format JSON") => {
+                self.tr("Could not format JSON.").to_string()
+            }
+            other if other.starts_with("collection '") && other.ends_with("' already exists") => {
+                self.tr("A collection with that name already exists.")
+                    .to_string()
+            }
+            other if other.starts_with("maximum of ") => {
+                self.tr("Maximum number of collections reached.")
+                    .to_string()
+            }
+            other if other.contains("exceeds") => {
+                self.tr("Text exceeds maximum allowed size.").to_string()
+            }
+            other => self.tr(other).to_string(),
+        }
     }
 
     fn resize_window_for_mode(&self, window: &mut Window, cx: &Context<Self>) {
@@ -392,13 +632,14 @@ impl ClipboardView {
         if diff < 60 {
             self.tr("Just now").to_string()
         } else if diff < 3600 {
-            self.tr("{n}m ago").replace("{n}", &(diff / 60).to_string())
+            let n = (diff / 60).to_string();
+            self.catalog.tr_fmt("{n}m ago", &[("{n}", &n)])
         } else if diff < 86_400 {
-            self.tr("{n}h ago")
-                .replace("{n}", &(diff / 3600).to_string())
+            let n = (diff / 3600).to_string();
+            self.catalog.tr_fmt("{n}h ago", &[("{n}", &n)])
         } else {
-            self.tr("{n}d ago")
-                .replace("{n}", &(diff / 86_400).to_string())
+            let n = (diff / 86_400).to_string();
+            self.catalog.tr_fmt("{n}d ago", &[("{n}", &n)])
         }
     }
 
@@ -531,10 +772,14 @@ impl ClipboardView {
             match set_background_capture_in(&launch_dir, &bin, &data_dir, false, next, false) {
                 Ok(msg) => {
                     self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
-                    self.status_toast = Some(msg);
+                    let localized = self.tr(&msg).to_string();
+                    self.set_status_toast(localized, cx);
                 }
-                Err(e) => {
-                    self.status_toast = Some(e);
+                Err(_) => {
+                    let localized = self
+                        .tr("Could not update background capture setting.")
+                        .to_string();
+                    self.set_status_toast(localized, cx);
                 }
             }
             self.rebuild_menus();
@@ -565,8 +810,19 @@ impl ClipboardView {
                 let (msg, actual) = res;
                 v.autostart_enabled = actual;
                 match msg {
-                    Ok(m) => v.status_toast = Some(m),
-                    Err(e) => v.status_toast = Some(e),
+                    Ok(m) => {
+                        let localized = v.tr(&m).to_string();
+                        v.set_status_toast(localized, cx);
+                    }
+                    Err(e) => {
+                        let localized = if e.contains("did not stop in time") {
+                            v.tr(&e).to_string()
+                        } else {
+                            v.tr("Could not update background capture setting.")
+                                .to_string()
+                        };
+                        v.set_status_toast(localized, cx);
+                    }
                 }
                 v.rebuild_menus();
                 cx.notify();
@@ -696,7 +952,7 @@ impl ClipboardView {
         let paste_hint = self.tr("Press Alt+V to paste").to_string();
         self.notify_reaper
             .notify_copied(&title, Some(&final_text), &paste_hint);
-        self.status_toast = Some(toast);
+        self.set_status_toast(toast, cx);
     }
 
     fn copy_clip_by_id(&mut self, id: &str, plain: bool, cx: &mut Context<Self>) {
@@ -720,7 +976,8 @@ impl ClipboardView {
             );
             self.notify_reaper
                 .notify_copied(&title, Some(&preview), &paste_hint);
-            self.status_toast = Some(self.tr("Copied — press Alt+V to paste").to_string());
+            let toast = self.tr("Copied — press Alt+V to paste").to_string();
+            self.set_status_toast(toast, cx);
             return;
         }
         self.copy_text_to_system(&clip.text, plain, cx);
@@ -740,21 +997,25 @@ impl ClipboardView {
         match apply_transform(&clip.text, op) {
             Ok(transformed) => {
                 if transformed.len() > MAX_TEXT_CLIP_BYTES {
-                    self.status_toast = Some("Transformed text exceeds limit".to_string());
+                    let msg = self.tr("Transformed text exceeds limit").to_string();
+                    self.set_status_toast(msg, cx);
                     return;
                 }
                 if let Some(target) = self.ws.clips.iter_mut().find(|c| c.id == id)
                     && let Err(e) = target.update_text(transformed.clone())
                 {
-                    self.status_toast = Some(e);
+                    let msg = self.localize_error(&e);
+                    self.set_status_toast(msg, cx);
                     return;
                 }
                 self.persist_ws();
                 self.copy_text_to_system(&transformed, false, cx);
-                self.status_toast = Some(self.tr("Transformed and copied").to_string());
+                let msg = self.tr("Transformed and copied").to_string();
+                self.set_status_toast(msg, cx);
             }
             Err(e) => {
-                self.status_toast = Some(e);
+                let msg = self.localize_error(&e);
+                self.set_status_toast(msg, cx);
             }
         }
     }
@@ -913,12 +1174,14 @@ impl ClipboardView {
         ];
 
         let help_items = vec![
-            MenuItem::action(self.tr("Privacy & Retention")),
-            MenuItem::action(self.tr("Install Global Shortcut (Alt+Shift+V)")),
+            MenuItem::action(self.tr("Keyboard Shortcuts")),
+            MenuItem::Separator,
+            MenuItem::action(self.tr("About Clipboard")),
         ];
         let help_cmds = vec![
-            Some(AppCmd::OpenPrivacyModal),
-            Some(AppCmd::InstallGlobalShortcut),
+            Some(AppCmd::OpenShortcutsModal),
+            None,
+            Some(AppCmd::OpenAboutModal),
         ];
 
         let open_menu = self.menu_state.open_menu;
@@ -943,7 +1206,7 @@ impl ClipboardView {
 
     fn close_modal(&mut self) {
         self.modal = ModalKind::None;
-        self.focus_field = FocusField::None;
+        self.set_focus_field(FocusField::None);
     }
 
     fn dispatch_cmd(
@@ -963,6 +1226,8 @@ impl ClipboardView {
                     | AppCmd::EditSelected
                     | AppCmd::SaveSelectedAsSnippet
                     | AppCmd::OpenPrivacyModal
+                    | AppCmd::OpenShortcutsModal
+                    | AppCmd::OpenAboutModal
                     | AppCmd::DeleteSelected
                     | AppCmd::ClearUnpinned
                     | AppCmd::ClearAll
@@ -987,14 +1252,14 @@ impl ClipboardView {
                     editing_clip_id: None,
                     error: None,
                 };
-                self.focus_field = FocusField::SnippetTitle;
+                self.set_focus_field(FocusField::SnippetTitle);
             }
             AppCmd::AddCollection => {
                 self.modal = ModalKind::AddCollection {
                     name: String::new(),
                     error: None,
                 };
-                self.focus_field = FocusField::CollectionName;
+                self.set_focus_field(FocusField::CollectionName);
             }
             AppCmd::ToggleQuickPasteMode => {
                 self.close_modal();
@@ -1003,11 +1268,11 @@ impl ClipboardView {
                     WindowMode::QuickPaste => WindowMode::Main,
                 };
                 self.feed_scroll_offset = 0;
-                self.focus_field = if self.mode == WindowMode::QuickPaste {
+                self.set_focus_field(if self.mode == WindowMode::QuickPaste {
                     FocusField::Search
                 } else {
                     FocusField::None
-                };
+                });
                 if let Some(w) = window {
                     self.resize_window_for_mode(w, cx);
                 }
@@ -1018,10 +1283,14 @@ impl ClipboardView {
             }
             AppCmd::InstallGlobalShortcut => match install_clipboard_shortcuts() {
                 Ok(msgs) => {
-                    self.status_toast = msgs.into_iter().next();
+                    if let Some(m) = msgs.into_iter().next() {
+                        let localized = self.tr(&m).to_string();
+                        self.set_status_toast(localized, cx);
+                    }
                 }
-                Err(e) => {
-                    self.status_toast = Some(e);
+                Err(_) => {
+                    let localized = self.tr("Could not install global shortcut").to_string();
+                    self.set_status_toast(localized, cx);
                 }
             },
             AppCmd::Quit => cx.quit(),
@@ -1052,7 +1321,7 @@ impl ClipboardView {
                         text: clip.text,
                         error: None,
                     };
-                    self.focus_field = FocusField::EditClipText;
+                    self.set_focus_field(FocusField::EditClipText);
                 }
             }
             AppCmd::TogglePinSelected => {
@@ -1085,20 +1354,20 @@ impl ClipboardView {
                         editing_clip_id: Some(clip.id),
                         error: None,
                     };
-                    self.focus_field = FocusField::SnippetTitle;
+                    self.set_focus_field(FocusField::SnippetTitle);
                 }
             }
             AppCmd::DeleteSelected => {
                 if let Some(clip) = self.selected_clip().cloned() {
                     let title = clip.preview_title();
-                    self.status_toast = None;
+                    self.clear_status_toast();
                     self.modal = ModalKind::ConfirmAction {
                         action: ConfirmAction::DeleteClip {
                             clip_id: clip.id,
                             title,
                         },
                     };
-                    self.focus_field = FocusField::None;
+                    self.set_focus_field(FocusField::None);
                 }
             }
             AppCmd::TogglePause => {
@@ -1112,19 +1381,19 @@ impl ClipboardView {
                     .iter()
                     .filter(|c| !c.pinned && !c.is_snippet())
                     .count();
-                self.status_toast = None;
+                self.clear_status_toast();
                 self.modal = ModalKind::ConfirmAction {
                     action: ConfirmAction::ClearUnpinned { count },
                 };
-                self.focus_field = FocusField::None;
+                self.set_focus_field(FocusField::None);
             }
             AppCmd::ClearAll => {
                 let count = self.ws.clips.len();
-                self.status_toast = None;
+                self.clear_status_toast();
                 self.modal = ModalKind::ConfirmAction {
                     action: ConfirmAction::ClearAll { count },
                 };
-                self.focus_field = FocusField::None;
+                self.set_focus_field(FocusField::None);
             }
             AppCmd::ToggleBackgroundAutostart => {
                 self.toggle_background_autostart(cx);
@@ -1135,10 +1404,18 @@ impl ClipboardView {
                     self.autostart_enabled = is_autostart_enabled_in(&self.launch_dir);
                 }
                 self.modal = ModalKind::Privacy;
-                self.focus_field = FocusField::None;
+                self.set_focus_field(FocusField::None);
+            }
+            AppCmd::OpenShortcutsModal => {
+                self.modal = ModalKind::Shortcuts;
+                self.set_focus_field(FocusField::None);
+            }
+            AppCmd::OpenAboutModal => {
+                self.modal = ModalKind::About;
+                self.set_focus_field(FocusField::None);
             }
             AppCmd::FocusSearch => {
-                self.focus_field = FocusField::Search;
+                self.set_focus_field(FocusField::Search);
             }
             AppCmd::FilterAll => {
                 self.filter = SidebarFilter::All;
@@ -1298,6 +1575,8 @@ impl ClipboardView {
                 action: ConfirmAction::ClearAll { .. },
             } => "confirm_clear_all",
             ModalKind::Privacy => "privacy",
+            ModalKind::Shortcuts => "shortcuts",
+            ModalKind::About => "about",
         };
         let visible = self.visible_clip_ids().len();
         let snippets = self.ws.clips.iter().filter(|c| c.is_snippet()).count();
@@ -1391,7 +1670,7 @@ impl ClipboardView {
                             editing_clip_id: None,
                             error: None,
                         };
-                        self.focus_field = FocusField::SnippetTitle;
+                        self.set_focus_field(FocusField::SnippetTitle);
                         self.rebuild_menus();
                         cx.notify();
                     }
@@ -1472,7 +1751,7 @@ impl ClipboardView {
                                 cx.notify();
                             }
                         } else if let Some(q) = other.strip_prefix("search ") {
-                            self.focus_field = FocusField::Search;
+                            self.set_focus_field(FocusField::Search);
                             self.search_query =
                                 sanitize_display_text(prefix_utf8_bytes(q, MAX_SEARCH_BYTES), false);
                             self.feed_scroll_offset = 0;
@@ -1619,22 +1898,26 @@ impl ClipboardView {
             } => {
                 let clean_title = sanitize_display_text(title.trim(), false);
                 if clean_title.is_empty() || body.trim().is_empty() {
+                    let msg = self.tr("Title and content are required.").to_string();
                     self.modal = ModalKind::NewSnippet {
                         title,
                         body,
                         collection_id,
                         editing_clip_id,
-                        error: Some("Title and content are required.".to_string()),
+                        error: Some(msg),
                     };
                     return;
                 }
                 if body.len() > MAX_TEXT_CLIP_BYTES {
+                    let msg = self
+                        .tr("Snippet exceeds maximum allowed size.")
+                        .to_string();
                     self.modal = ModalKind::NewSnippet {
                         title,
                         body,
                         collection_id,
                         editing_clip_id,
-                        error: Some("Snippet exceeds maximum allowed size.".to_string()),
+                        error: Some(msg),
                     };
                     return;
                 }
@@ -1645,12 +1928,13 @@ impl ClipboardView {
                     existing.snippet_collection = Some(collection_id.clone());
                     existing.pinned = true;
                     if let Err(e) = existing.update_text(body.clone()) {
+                        let msg = self.localize_error(&e);
                         self.modal = ModalKind::NewSnippet {
                             title,
                             body,
                             collection_id,
                             editing_clip_id,
-                            error: Some(e),
+                            error: Some(msg),
                         };
                         return;
                     }
@@ -1691,40 +1975,44 @@ impl ClipboardView {
                         self.close_modal();
                     }
                     Err(e) => {
+                        let msg = self.localize_error(&e);
                         self.modal = ModalKind::NewSnippet {
                             title,
                             body,
                             collection_id,
                             editing_clip_id,
-                            error: Some(e),
+                            error: Some(msg),
                         };
                     }
                 }
             }
             ModalKind::EditText { clip_id, text, .. } => {
                 if text.trim().is_empty() {
+                    let msg = self.tr("Text cannot be empty.").to_string();
                     self.modal = ModalKind::EditText {
                         clip_id,
                         text,
-                        error: Some("Text cannot be empty.".to_string()),
+                        error: Some(msg),
                     };
                     return;
                 }
                 if text.len() > MAX_TEXT_CLIP_BYTES {
+                    let msg = self.tr("Text exceeds maximum allowed size.").to_string();
                     self.modal = ModalKind::EditText {
                         clip_id,
                         text,
-                        error: Some("Text exceeds maximum allowed size.".to_string()),
+                        error: Some(msg),
                     };
                     return;
                 }
                 if let Some(c) = self.ws.clips.iter_mut().find(|c| c.id == clip_id)
                     && let Err(e) = c.update_text(text.clone())
                 {
+                    let msg = self.localize_error(&e);
                     self.modal = ModalKind::EditText {
                         clip_id,
                         text,
-                        error: Some(e),
+                        error: Some(msg),
                     };
                     return;
                 }
@@ -1735,7 +2023,7 @@ impl ClipboardView {
                 let res = if self.demo_mode {
                     let clean = sanitize_display_text(name.trim(), false);
                     if clean.is_empty() {
-                        Err("Collection name cannot be empty.".to_string())
+                        Err("collection name cannot be empty".to_string())
                     } else {
                         self.ws
                             .collections
@@ -1754,9 +2042,10 @@ impl ClipboardView {
                 match res {
                     Ok(()) => self.close_modal(),
                     Err(e) => {
+                        let msg = self.localize_error(&e);
                         self.modal = ModalKind::AddCollection {
                             name,
-                            error: Some(e),
+                            error: Some(msg),
                         };
                     }
                 }
@@ -1764,7 +2053,9 @@ impl ClipboardView {
             ModalKind::ConfirmAction { action } => {
                 self.execute_confirmed_action(action);
             }
-            ModalKind::Privacy | ModalKind::None => self.close_modal(),
+            ModalKind::Privacy | ModalKind::Shortcuts | ModalKind::About | ModalKind::None => {
+                self.close_modal();
+            }
         }
     }
 
@@ -1813,7 +2104,7 @@ impl ClipboardView {
                 return;
             }
             if self.focus_field == FocusField::Search {
-                self.focus_field = FocusField::None;
+                self.set_focus_field(FocusField::None);
                 cx.notify();
                 return;
             }
@@ -1823,6 +2114,7 @@ impl ClipboardView {
         if self.modal != ModalKind::None {
             if accel && !mods.shift && key.eq_ignore_ascii_case("v") {
                 if self.paste_into_focused_field(cx) {
+                    self.caret_blink.reset();
                     cx.notify();
                 }
                 return;
@@ -1831,10 +2123,12 @@ impl ClipboardView {
                 match (&mut self.modal, self.focus_field) {
                     (ModalKind::NewSnippet { body, .. }, FocusField::SnippetBody) => {
                         body.push('\n');
+                        self.caret_blink.reset();
                         cx.notify();
                     }
                     (ModalKind::EditText { text, .. }, FocusField::EditClipText) => {
                         text.push('\n');
+                        self.caret_blink.reset();
                         cx.notify();
                     }
                     _ => {}
@@ -1849,10 +2143,11 @@ impl ClipboardView {
             }
             if key == "tab" {
                 if matches!(self.modal, ModalKind::NewSnippet { .. }) {
-                    self.focus_field = match self.focus_field {
+                    let next = match self.focus_field {
                         FocusField::SnippetTitle => FocusField::SnippetBody,
                         _ => FocusField::SnippetTitle,
                     };
+                    self.set_focus_field(next);
                     cx.notify();
                 }
                 return;
@@ -1873,6 +2168,7 @@ impl ClipboardView {
                     }
                     _ => {}
                 }
+                self.caret_blink.reset();
                 cx.notify();
                 return;
             }
@@ -1881,6 +2177,7 @@ impl ClipboardView {
                 && !ch.chars().any(char::is_control)
                 && self.insert_text_into_focused_field(ch)
             {
+                self.caret_blink.reset();
                 cx.notify();
             }
             return;
@@ -1898,6 +2195,7 @@ impl ClipboardView {
             }
             if k == "v" && !mods.shift {
                 if in_search && self.paste_into_focused_field(cx) {
+                    self.caret_blink.reset();
                     cx.notify();
                 }
                 return;
@@ -1987,6 +2285,7 @@ impl ClipboardView {
                 self.search_query.pop();
                 self.feed_scroll_offset = 0;
                 self.ensure_valid_selection();
+                self.caret_blink.reset();
                 cx.notify();
                 return;
             }
@@ -1995,6 +2294,7 @@ impl ClipboardView {
                 && !ch.chars().any(char::is_control)
                 && self.insert_text_into_focused_field(ch)
             {
+                self.caret_blink.reset();
                 cx.notify();
             }
         }
@@ -2010,6 +2310,181 @@ impl ClipboardView {
         }
     }
 
+    fn render_caret_bar(&self, font_size: f32, color: u32, visible: bool) -> Div {
+        let mut bar = div()
+            .flex_shrink_0()
+            .w(px(1.5))
+            .h(px(font_size + 2.0));
+        if visible {
+            bar = bar.bg(rgb(color));
+        }
+        bar
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_single_line_input(
+        &self,
+        text: &str,
+        placeholder: Option<&str>,
+        focused: bool,
+        font_size: f32,
+        fg: u32,
+        muted: u32,
+    ) -> Div {
+        let caret_visible = focused && self.caret_blink.is_visible();
+        let mut row = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .overflow_hidden();
+
+        if text.is_empty() {
+            if focused {
+                row = row.child(self.render_caret_bar(font_size, fg, caret_visible).mr(px(2.0)));
+            }
+            if let Some(ph) = placeholder {
+                row = row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(font_size))
+                        .text_color(rgb(muted))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(SharedString::from(ph.to_string())),
+                );
+            } else if !focused {
+                row = row.child(
+                    div()
+                        .text_size(px(font_size))
+                        .text_color(rgb(fg))
+                        .child(" "),
+                );
+            }
+        } else {
+            row = row.child(
+                div()
+                    .text_size(px(font_size))
+                    .text_color(rgb(fg))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(SharedString::from(text.to_string())),
+            );
+            if focused {
+                row = row.child(self.render_caret_bar(font_size, fg, caret_visible).ml(px(1.0)));
+            }
+        }
+        row
+    }
+
+    fn render_multiline_input(
+        &self,
+        text: &str,
+        focused: bool,
+        font_size: f32,
+        fg: u32,
+    ) -> Div {
+        let caret_visible = focused && self.caret_blink.is_visible();
+        if text.is_empty() {
+            let mut row = div().w_full().flex().flex_row().items_center();
+            if focused {
+                row = row.child(self.render_caret_bar(font_size, fg, caret_visible));
+            } else {
+                row = row.child(
+                    div()
+                        .text_size(px(font_size))
+                        .text_color(rgb(fg))
+                        .child(" "),
+                );
+            }
+            return row;
+        }
+
+        let lines: Vec<&str> = text.split('\n').collect();
+        let last_idx = lines.len().saturating_sub(1);
+        let mut col = div().w_full().flex().flex_col().gap(px(2.0));
+        for (i, line) in lines.into_iter().enumerate() {
+            if i == last_idx {
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden();
+                if !line.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(px(font_size))
+                            .text_color(rgb(fg))
+                            .child(SharedString::from(line.to_string())),
+                    );
+                }
+                if focused {
+                    let caret = if line.is_empty() {
+                        self.render_caret_bar(font_size, fg, caret_visible)
+                    } else {
+                        self.render_caret_bar(font_size, fg, caret_visible).ml(px(1.0))
+                    };
+                    row = row.child(caret);
+                } else if line.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(px(font_size))
+                            .text_color(rgb(fg))
+                            .child(" "),
+                    );
+                }
+                col = col.child(row);
+            } else {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .text_size(px(font_size))
+                        .text_color(rgb(fg))
+                        .child(SharedString::from(if line.is_empty() {
+                            " ".to_string()
+                        } else {
+                            line.to_string()
+                        })),
+                );
+            }
+        }
+        col
+    }
+
+    fn clip_row_title(&self, clip: &ClipEntry, is_quick_paste: bool, has_scrollbar: bool) -> String {
+        let (_icon, kind_key) = self.clip_kind_meta(clip.kind);
+        let raw_title = if let Some(ref title) = clip.snippet_title {
+            sanitize_display_text(title, false)
+        } else if clip.kind == ClipKind::Image {
+            format!(
+                "{} ({}×{})",
+                self.tr("Image"),
+                clip.image_width.unwrap_or(0),
+                clip.image_height.unwrap_or(0)
+            )
+        } else {
+            sanitize_display_text(prefix_utf8_bytes(&clip.text, 256), false)
+        };
+        let max_chars = if is_quick_paste {
+            if has_scrollbar { 28 } else { 30 }
+        } else if has_scrollbar {
+            32
+        } else {
+            36
+        };
+        let title_str = truncate_chars(raw_title.trim(), max_chars);
+        if title_str.is_empty() {
+            self.tr(kind_key).to_string()
+        } else {
+            title_str
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_clip_row(
         &mut self,
         abs_idx: usize,
@@ -2017,6 +2492,7 @@ impl ClipboardView {
         is_sel: bool,
         quick_idx: usize,
         is_quick_paste: bool,
+        has_scrollbar: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let dark = self.is_dark();
@@ -2043,24 +2519,7 @@ impl ClipboardView {
         let keycap_fg = if is_sel { 0xFFFFFF } else { muted };
 
         let (icon, kind_key) = self.clip_kind_meta(clip.kind);
-        let raw_title = if let Some(ref title) = clip.snippet_title {
-            sanitize_display_text(title, false)
-        } else if clip.kind == ClipKind::Image {
-            format!(
-                "{} ({}×{})",
-                self.tr("Image"),
-                clip.image_width.unwrap_or(0),
-                clip.image_height.unwrap_or(0)
-            )
-        } else {
-            sanitize_display_text(prefix_utf8_bytes(&clip.text, 256), false)
-        };
-        let title_str = truncate_chars(raw_title.trim(), 46);
-        let title_display = if title_str.is_empty() {
-            self.tr(kind_key).to_string()
-        } else {
-            title_str
-        };
+        let title_display = self.clip_row_title(clip, is_quick_paste, has_scrollbar);
 
         let age = self.format_age(clip.created_at);
         let subtitle = format!("{}  ·  {}", self.tr(kind_key), age);
@@ -2211,6 +2670,7 @@ impl ClipboardView {
                                 .text_color(rgb(if is_sel { sel_fg } else { fg }))
                                 .whitespace_nowrap()
                                 .overflow_hidden()
+                                .text_ellipsis()
                                 .child(SharedString::from(title_display)),
                         ),
                 )
@@ -2299,6 +2759,7 @@ impl ClipboardView {
                             .text_color(rgb(fg))
                             .whitespace_nowrap()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .child(SharedString::from(truncate_chars(&heading, 48))),
                     ),
             )
@@ -2701,7 +3162,12 @@ impl ClipboardView {
         pane.child(action_bar)
     }
 
-    fn render_two_pane(&mut self, is_quick_paste: bool, cx: &mut Context<Self>) -> Div {
+    fn render_two_pane(
+        &mut self,
+        is_quick_paste: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let dark = self.is_dark();
         let bg = if dark { 0x1D1F24 } else { 0xFFFFFF };
         let chrome_bg = if dark { 0x22252C } else { 0xF5F7FA };
@@ -2711,25 +3177,18 @@ impl ClipboardView {
         let muted = lerp_rgb(fg, bg, 0.48);
         let accent = self.accent_color();
         let (sel_bg, tab_sel_fg) = self.sel_tint_colors();
-        let ok_green = if dark { 0x4ADE80 } else { 0x2E7D32 };
-        let warn_amber = if dark { 0xFBBF24 } else { 0xB45309 };
 
         // 1. Frameless Spotlight Search Header (Mock-up #2)
         let search_focused = is_quick_paste || self.focus_field == FocusField::Search;
-        let search_display = if self.search_query.is_empty() {
-            if search_focused && !is_quick_paste {
-                "|".to_string()
-            } else {
-                self.tr("Search clipboard & snippets…").to_string()
-            }
-        } else {
-            let clean = sanitize_display_text(&self.search_query, false);
-            if search_focused {
-                format!("{clean}|")
-            } else {
-                clean
-            }
-        };
+        let clean_query = sanitize_display_text(&self.search_query, false);
+        let search_content = self.render_single_line_input(
+            &clean_query,
+            Some(self.tr("Search clipboard & snippets…")),
+            search_focused,
+            self.s(14.5),
+            fg,
+            muted,
+        );
 
         let mut search_box = div()
             .id("tb-search")
@@ -2743,7 +3202,7 @@ impl ClipboardView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|v, _ev, _w, cx| {
-                    v.focus_field = FocusField::Search;
+                    v.set_focus_field(FocusField::Search);
                     cx.notify();
                 }),
             )
@@ -2757,20 +3216,7 @@ impl ClipboardView {
                 .h(px(self.s(16.0)))
                 .flex_shrink_0(),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(self.s(14.5)))
-                    .text_color(rgb(if self.search_query.is_empty() {
-                        muted
-                    } else {
-                        fg
-                    }))
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(SharedString::from(search_display)),
-            );
+            .child(search_content);
 
         if !self.search_query.is_empty() {
             search_box = search_box.child(
@@ -2788,6 +3234,7 @@ impl ClipboardView {
                             v.search_query.clear();
                             v.feed_scroll_offset = 0;
                             v.ensure_valid_selection();
+                            v.caret_blink.reset();
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -3047,7 +3494,7 @@ impl ClipboardView {
             None
         };
 
-        // 3. Padded Inset Left List (rounded cards, zero horizontal dividers, zero half-clipped row)
+        // 3. Padded Inset Left List + Native Haiku Scrollbar when overflowed
         let visible_cap = self.visible_window_size();
         let all_clips: Vec<ClipEntry> = self
             .ws
@@ -3057,15 +3504,112 @@ impl ClipboardView {
             .cloned()
             .collect();
         let total = all_clips.len();
+        let has_scrollbar = total > visible_cap;
         let max_off = total.saturating_sub(visible_cap);
         if self.feed_scroll_offset > max_off {
             self.feed_scroll_offset = max_off;
         }
+        self.feed_scrollbar.update_bounds(total, visible_cap);
+        self.feed_scrollbar.offset = self.feed_scroll_offset;
+        self.feed_scrollbar.clamp();
+
         let start = self.feed_scroll_offset;
         let end = (start + visible_cap).min(total);
         let sel_id = self.selected_clip_id.clone();
 
         let list_w = if is_quick_paste { 330.0 } else { 360.0 };
+        let mut left_rows = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(px(self.s(3.0)))
+            .p(px(self.s(10.0)))
+            .overflow_hidden();
+
+        if total == 0 {
+            let filtered = self.has_active_filter();
+            let headline = if filtered {
+                self.tr("No clips match your filter.")
+            } else {
+                self.tr("No clips yet.")
+            };
+            let mut empty_col = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(self.s(8.0)))
+                .p(px(self.s(16.0)))
+                .child(
+                    div()
+                        .text_size(px(self.s(13.0)))
+                        .text_color(rgb(fg))
+                        .child(SharedString::from(headline.to_string())),
+                );
+
+            if filtered {
+                let clear_lbl = if !self.search_query.is_empty() && self.filter == SidebarFilter::All
+                {
+                    self.tr("Clear Search")
+                } else {
+                    self.tr("Show All Clips")
+                };
+                empty_col = empty_col.child(
+                    div()
+                        .id("empty-clear-filter")
+                        .mt(px(self.s(4.0)))
+                        .px(px(self.s(12.0)))
+                        .py(px(self.s(5.0)))
+                        .rounded(px(6.0))
+                        .bg(rgb(accent))
+                        .text_size(px(self.s(12.0)))
+                        .text_color(rgb(0xFFFFFF))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|v, _ev, _w, cx| {
+                                v.reset_search_and_filter();
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(SharedString::from(clear_lbl.to_string())),
+                );
+            } else {
+                empty_col = empty_col.child(
+                    div()
+                        .text_size(px(self.s(11.5)))
+                        .text_color(rgb(muted))
+                        .child(SharedString::from(
+                            self.tr(
+                                "Copy text, links, code, colors, or images to build your clipboard history.",
+                            )
+                            .to_string(),
+                        )),
+                );
+            }
+            left_rows = left_rows.child(empty_col);
+        } else {
+            for (idx, clip) in all_clips[start..end].iter().enumerate() {
+                let abs_idx = start + idx;
+                let is_sel = sel_id.as_deref() == Some(clip.id.as_str());
+                let row = self.render_clip_row(
+                    abs_idx,
+                    clip,
+                    is_sel,
+                    idx,
+                    is_quick_paste,
+                    has_scrollbar,
+                    cx,
+                );
+                left_rows = left_rows.child(row);
+            }
+        }
+
         let mut left_list = div()
             .id("clip-list-scroll")
             .w(px(self.s(list_w)))
@@ -3073,9 +3617,7 @@ impl ClipboardView {
             .h_full()
             .min_h_0()
             .flex()
-            .flex_col()
-            .gap(px(self.s(3.0)))
-            .p(px(self.s(10.0)))
+            .flex_row()
             .bg(rgb(bg))
             .border_r_1()
             .border_color(rgb(border))
@@ -3089,68 +3631,77 @@ impl ClipboardView {
                     let step = if dy > 0.0 { 1isize } else { -1isize };
                     let cap = v.visible_window_size();
                     let count = v.visible_clip_ids().len();
-                    let max_scroll = count.saturating_sub(cap) as isize;
-                    v.feed_scroll_offset =
-                        (v.feed_scroll_offset as isize + step).clamp(0, max_scroll) as usize;
+                    v.feed_scrollbar.update_bounds(count, cap);
+                    v.feed_scrollbar.offset = v.feed_scroll_offset;
+                    v.feed_scrollbar.scroll_by(step);
+                    v.feed_scroll_offset = v.feed_scrollbar.offset;
                     cx.notify();
                 }
-            }));
+            }))
+            .child(left_rows);
 
-        if total == 0 {
-            left_list = left_list.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(self.s(6.0)))
-                    .p(px(self.s(16.0)))
-                    .child(
-                        div()
-                            .text_size(px(self.s(13.0)))
-                            .text_color(rgb(fg))
-                            .child(SharedString::from(
-                                self.tr("No clips match your filter.").to_string(),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(self.s(11.5)))
-                            .text_color(rgb(muted))
-                            .child(SharedString::from(
-                                self.tr(
-                                    "Copy text, links, code, colors, or images to build your clipboard history.",
-                                )
-                                .to_string(),
-                            )),
-                    ),
+        if has_scrollbar {
+            let overhead = if is_quick_paste {
+                self.s(114.0)
+            } else if collection_bar.is_some() {
+                self.s(174.0)
+            } else {
+                self.s(140.0)
+            };
+            let list_h = (f32::from(window.bounds().size.height) - overhead).max(self.s(180.0));
+            let m = self.theme.metrics();
+            let arrow_count = if self.theme.double_arrows { 4.0 } else { 2.0 };
+            let track_h = (list_h - arrow_count * m.scrollbar_breadth).max(m.min_knob_size);
+            let (_, _, travel) = self.feed_scrollbar.thumb_geometry(
+                track_h,
+                self.theme.proportional_scrollbar,
+                m.min_knob_size,
             );
-        } else {
-            for (idx, clip) in all_clips[start..end].iter().enumerate() {
-                let abs_idx = start + idx;
-                let is_sel = sel_id.as_deref() == Some(clip.id.as_str());
-                let row = self.render_clip_row(abs_idx, clip, is_sel, idx, is_quick_paste, cx);
-                left_list = left_list.child(row);
-            }
+            self.feed_scrollbar_travel_px = travel;
+
+            let ent_step = cx.entity().clone();
+            let ent_page = cx.entity().clone();
+            let ent_thumb = cx.entity().clone();
+            let scrollbar = renku_vertical_scrollbar(
+                &self.theme,
+                &self.feed_scrollbar,
+                list_h,
+                move |delta, _w, cx| {
+                    ent_step.update(cx, |v, cx| {
+                        v.feed_scrollbar.scroll_by(delta);
+                        v.feed_scroll_offset = v.feed_scrollbar.offset;
+                        cx.notify();
+                    });
+                },
+                move |delta, _w, cx| {
+                    ent_page.update(cx, |v, cx| {
+                        v.feed_scrollbar.scroll_by(delta);
+                        v.feed_scroll_offset = v.feed_scrollbar.offset;
+                        cx.notify();
+                    });
+                },
+                move |ev, _w, cx| {
+                    ent_thumb.update(cx, |v, cx| {
+                        v.feed_scrollbar.begin_drag(f32::from(ev.position.y));
+                        cx.stop_propagation();
+                        cx.notify();
+                    });
+                },
+            );
+            left_list = left_list.child(scrollbar);
         }
 
         // 4. Right Preview Pane
         let right_preview = self.render_preview_pane(is_quick_paste, cx);
 
-        // 5. Clean Bottom Footer Bar (keyboard + Alt+V paste hint + Privacy status)
+        // 5. Clean Bottom Footer Bar (keyboard + Alt+V paste hint + truthful Privacy status)
         let hint_key = if is_quick_paste {
             "Up/Down Select  ·  1-6 / Enter Copy  ·  Alt+V Paste  ·  Esc Close"
         } else {
             "Up/Down Select  ·  1-7 / Enter Copy  ·  Alt+V Paste  ·  Alt+Shift+V Quick Paste"
         };
-        let (priv_icon, priv_color, priv_label) = if self.ws.privacy.paused {
-            (ClipIcon::Pause, warn_amber, self.tr("Paused"))
-        } else if self.autostart_enabled {
-            (ClipIcon::Check, ok_green, self.tr("Background at boot"))
-        } else {
-            (ClipIcon::Check, ok_green, self.tr("Passwords excluded"))
-        };
+        let (priv_icon, priv_color, priv_key) = self.footer_privacy_status();
+        let priv_label = self.tr(priv_key);
 
         let mut priv_pill = div()
             .id("footer-privacy")
@@ -3339,30 +3890,31 @@ impl ClipboardView {
                             .child(
                                 div()
                                     .id("mod-snip-title")
+                                    .flex()
+                                    .items_center()
                                     .px(px(self.s(10.0)))
                                     .py(px(self.s(7.0)))
                                     .rounded(px(6.0))
                                     .bg(rgb(input_bg))
                                     .border_1()
                                     .border_color(rgb(if title_focused { accent } else { border }))
-                                    .text_size(px(self.s(12.5)))
-                                    .text_color(rgb(fg))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|v, _ev, _w, cx| {
-                                            v.focus_field = FocusField::SnippetTitle;
+                                            v.set_focus_field(FocusField::SnippetTitle);
                                             cx.stop_propagation();
                                             cx.notify();
                                         }),
                                     )
-                                    .child(SharedString::from(if title_focused {
-                                        format!("{disp_title}|")
-                                    } else if disp_title.is_empty() {
-                                        " ".to_string()
-                                    } else {
-                                        disp_title
-                                    })),
+                                    .child(self.render_single_line_input(
+                                        &disp_title,
+                                        Some(self.tr("Snippet Title")),
+                                        title_focused,
+                                        self.s(12.5),
+                                        fg,
+                                        muted,
+                                    )),
                             ),
                     )
                     .child(
@@ -3401,24 +3953,21 @@ impl ClipboardView {
                                     .bg(rgb(input_bg))
                                     .border_1()
                                     .border_color(rgb(if body_focused { accent } else { border }))
-                                    .text_size(px(self.s(12.5)))
-                                    .text_color(rgb(fg))
                                     .cursor_pointer()
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|v, _ev, _w, cx| {
-                                            v.focus_field = FocusField::SnippetBody;
+                                            v.set_focus_field(FocusField::SnippetBody);
                                             cx.stop_propagation();
                                             cx.notify();
                                         }),
                                     )
-                                    .child(SharedString::from(if body_focused {
-                                        format!("{disp_body}|")
-                                    } else if disp_body.is_empty() {
-                                        " ".to_string()
-                                    } else {
-                                        disp_body
-                                    })),
+                                    .child(self.render_multiline_input(
+                                        &disp_body,
+                                        body_focused,
+                                        self.s(12.5),
+                                        fg,
+                                    )),
                             ),
                     );
                 if let Some(err) = error {
@@ -3511,24 +4060,21 @@ impl ClipboardView {
                             .bg(rgb(input_bg))
                             .border_1()
                             .border_color(rgb(if focused { accent } else { border }))
-                            .text_size(px(self.s(12.5)))
-                            .text_color(rgb(fg))
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|v, _ev, _w, cx| {
-                                    v.focus_field = FocusField::EditClipText;
+                                    v.set_focus_field(FocusField::EditClipText);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
                             )
-                            .child(SharedString::from(if focused {
-                                format!("{disp_text}|")
-                            } else if disp_text.is_empty() {
-                                " ".to_string()
-                            } else {
-                                disp_text
-                            })),
+                            .child(self.render_multiline_input(
+                                &disp_text,
+                                focused,
+                                self.s(12.5),
+                                fg,
+                            )),
                     );
                 if let Some(err) = error {
                     inner = inner.child(
@@ -3609,34 +4155,31 @@ impl ClipboardView {
                     .child(
                         div()
                             .id("mod-col-name")
+                            .flex()
+                            .items_center()
                             .px(px(self.s(10.0)))
                             .py(px(self.s(7.0)))
                             .rounded(px(6.0))
                             .bg(rgb(input_bg))
                             .border_1()
                             .border_color(rgb(if focused { accent } else { border }))
-                            .text_size(px(self.s(12.5)))
-                            .text_color(rgb(if disp_name.is_empty() && !focused {
-                                muted
-                            } else {
-                                fg
-                            }))
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|v, _ev, _w, cx| {
-                                    v.focus_field = FocusField::CollectionName;
+                                    v.set_focus_field(FocusField::CollectionName);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }),
                             )
-                            .child(SharedString::from(if focused {
-                                format!("{disp_name}|")
-                            } else if disp_name.is_empty() {
-                                self.tr("Collection Name").to_string()
-                            } else {
-                                disp_name
-                            })),
+                            .child(self.render_single_line_input(
+                                &disp_name,
+                                Some(self.tr("Collection Name")),
+                                focused,
+                                self.s(12.5),
+                                fg,
+                                muted,
+                            )),
                     );
                 if let Some(err) = error {
                     inner = inner.child(
@@ -4070,6 +4613,187 @@ impl ClipboardView {
                             ),
                     )
             }
+            ModalKind::Shortcuts => {
+                let shortcuts = [
+                    ("Alt+Shift+V", "Open Quick Paste"),
+                    ("Alt+F", "Focus search"),
+                    ("Up / Down", "Navigate clips"),
+                    ("1–7", "Quick pick visible item"),
+                    ("Enter / Alt+C", "Copy"),
+                    ("Shift+Enter", "Copy as Plain Text"),
+                    ("Alt+P", "Pin / Unpin"),
+                    ("Alt+E", "Edit Text…"),
+                    ("Alt+N", "New Snippet…"),
+                    ("Alt+L", "Add Collection…"),
+                    ("Alt+1..6", "Filter by category"),
+                    ("Del", "Delete"),
+                ];
+                let mut rows = div().flex().flex_col().gap(px(self.s(5.0)));
+                for (keys, desc_key) in shortcuts {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(self.s(12.0)))
+                            .px(px(self.s(8.0)))
+                            .py(px(self.s(4.0)))
+                            .rounded(px(5.0))
+                            .bg(rgb(input_bg))
+                            .child(
+                                div()
+                                    .text_size(px(self.s(12.0)))
+                                    .text_color(rgb(fg))
+                                    .child(SharedString::from(self.tr(desc_key).to_string())),
+                            )
+                            .child(
+                                div()
+                                    .px(px(self.s(7.0)))
+                                    .py(px(self.s(2.0)))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(card_bg))
+                                    .border_1()
+                                    .border_color(rgb(border))
+                                    .text_size(px(self.s(11.0)))
+                                    .text_color(rgb(muted))
+                                    .child(SharedString::from(keys)),
+                            ),
+                    );
+                }
+                div()
+                    .w(px(self.s(420.0)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(self.s(12.0)))
+                    .p(px(self.s(18.0)))
+                    .rounded(px(10.0))
+                    .bg(rgb(card_bg))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .child(
+                        div()
+                            .text_size(px(self.s(15.0)))
+                            .text_color(rgb(fg))
+                            .child(SharedString::from(
+                                self.tr("Keyboard Shortcuts").to_string(),
+                            )),
+                    )
+                    .child(rows)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("shortcuts-close")
+                                    .px(px(self.s(16.0)))
+                                    .py(px(self.s(6.0)))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(accent))
+                                    .text_size(px(self.s(12.0)))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|v, _ev, _w, cx| {
+                                            v.close_modal();
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(SharedString::from(self.tr("Close").to_string())),
+                            ),
+                    )
+            }
+            ModalKind::About => {
+                let version_label = self
+                    .catalog
+                    .tr_fmt("Version {v}", &[("{v}", env!("CARGO_PKG_VERSION"))]);
+                div()
+                    .w(px(self.s(380.0)))
+                    .flex()
+                    .flex_col()
+                    .gap(px(self.s(12.0)))
+                    .p(px(self.s(20.0)))
+                    .rounded(px(10.0))
+                    .bg(rgb(card_bg))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(self.s(12.0)))
+                            .child(
+                                img(clip_icon_image(ClipIcon::AllClips, 28, accent))
+                                    .w(px(self.s(28.0)))
+                                    .h(px(self.s(28.0)))
+                                    .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(15.5)))
+                                            .text_color(rgb(fg))
+                                            .child(SharedString::from(
+                                                self.tr("Clipboard").to_string(),
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(self.s(11.5)))
+                                            .text_color(rgb(muted))
+                                            .child(SharedString::from(version_label)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(self.s(12.0)))
+                            .text_color(rgb(fg))
+                            .child(SharedString::from(
+                                self.tr(
+                                    "Clipboard history is stored privately on this computer.",
+                                )
+                                .to_string(),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(self.s(11.0)))
+                            .text_color(rgb(muted))
+                            .child("© 2026 RenkuOS Contributors"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("about-close")
+                                    .px(px(self.s(16.0)))
+                                    .py(px(self.s(6.0)))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(accent))
+                                    .text_size(px(self.s(12.0)))
+                                    .text_color(rgb(0xFFFFFF))
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|v, _ev, _w, cx| {
+                                            v.close_modal();
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(SharedString::from(self.tr("Close").to_string())),
+                            ),
+                    )
+            }
             ModalKind::None => unreachable!(),
         };
 
@@ -4152,6 +4876,8 @@ impl Focusable for ClipboardView {
 
 impl Render for ClipboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.caret_blink.ensure(self.is_text_input_focused(), cx);
+
         for evicted in drain_evicted_aa_images() {
             let _ = window.drop_image(evicted);
         }
@@ -4160,7 +4886,7 @@ impl Render for ClipboardView {
         }
 
         if self.mode == WindowMode::QuickPaste {
-            let qp = self.render_two_pane(true, cx);
+            let qp = self.render_two_pane(true, window, cx);
             let mut root_qp = div()
                 .id("clipboard-root-qp")
                 .track_focus(&self.focus_handle)
@@ -4169,6 +4895,29 @@ impl Render for ClipboardView {
                 .flex()
                 .flex_col()
                 .on_key_down(cx.listener(Self::handle_key_down))
+                .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _w, cx| {
+                    if v.feed_scrollbar.is_dragging() {
+                        if ev.pressed_button != Some(MouseButton::Left) {
+                            v.feed_scrollbar.end_drag();
+                            cx.notify();
+                        } else if v
+                            .feed_scrollbar
+                            .drag_to(f32::from(ev.position.y), v.feed_scrollbar_travel_px)
+                        {
+                            v.feed_scroll_offset = v.feed_scrollbar.offset;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|v, _ev: &MouseUpEvent, _w, cx| {
+                        if v.feed_scrollbar.is_dragging() {
+                            v.feed_scrollbar.end_drag();
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(qp);
             if let Some(toast) = self.render_status_toast() {
                 root_qp = root_qp.child(toast);
@@ -4212,7 +4961,7 @@ impl Render for ClipboardView {
         );
 
         // 2. Unified Apple x RenkuOS 2-Pane Workspace (Mock-up #2)
-        let body = self.render_two_pane(false, cx);
+        let body = self.render_two_pane(false, window, cx);
 
         let mut root = div()
             .id("clipboard-root")
@@ -4223,6 +4972,29 @@ impl Render for ClipboardView {
             .flex_col()
             .bg(rgb(self.theme.panel_bg))
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _w, cx| {
+                if v.feed_scrollbar.is_dragging() {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        v.feed_scrollbar.end_drag();
+                        cx.notify();
+                    } else if v
+                        .feed_scrollbar
+                        .drag_to(f32::from(ev.position.y), v.feed_scrollbar_travel_px)
+                    {
+                        v.feed_scroll_offset = v.feed_scrollbar.offset;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _ev: &MouseUpEvent, _w, cx| {
+                    if v.feed_scrollbar.is_dragging() {
+                        v.feed_scrollbar.end_drag();
+                        cx.notify();
+                    }
+                }),
+            )
             .child(menu_bar)
             .child(body);
 
@@ -5344,5 +6116,467 @@ quit
                 E2eAction::Cmd("quit".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn privacy_footer_is_truthful_for_exclude_passwords_paused_and_autostart() {
+        let tmp = unique_tmp_dir("privacy_truth");
+        let _store = seed_workspace(&tmp, 3);
+
+        run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
+            let _ = handle.update(cx, |view, _, _| {
+                view.ws.privacy.paused = false;
+                view.ws.privacy.exclude_passwords = true;
+                view.autostart_enabled = false;
+                let (icon, _, label) = view.footer_privacy_status();
+                assert_eq!(icon, ClipIcon::Check);
+                assert_eq!(label, "Passwords excluded");
+
+                // Disabling exclude_passwords MUST NOT claim "Passwords excluded"
+                view.ws.privacy.exclude_passwords = false;
+                let (icon, _, label) = view.footer_privacy_status();
+                assert_eq!(icon, ClipIcon::Lock);
+                assert_eq!(label, "Passwords included");
+
+                // Even with autostart enabled, exclude_passwords == false must warn truthfully
+                view.autostart_enabled = true;
+                let (icon, _, label) = view.footer_privacy_status();
+                assert_eq!(icon, ClipIcon::Lock);
+                assert_eq!(label, "Passwords included");
+
+                // With exclude_passwords == true and autostart enabled -> Background at boot
+                view.ws.privacy.exclude_passwords = true;
+                let (icon, _, label) = view.footer_privacy_status();
+                assert_eq!(icon, ClipIcon::Check);
+                assert_eq!(label, "Background at boot");
+
+                // Paused takes highest precedence
+                view.ws.privacy.paused = true;
+                let (icon, _, label) = view.footer_privacy_status();
+                assert_eq!(icon, ClipIcon::Pause);
+                assert_eq!(label, "Paused");
+            });
+            draw_win(cx, win);
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn blinking_caret_arms_on_all_five_inputs_and_disarms_when_unfocused() {
+        let tmp = unique_tmp_dir("caret_blink");
+        let _store = seed_workspace(&tmp, 3);
+
+        run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
+            // Initially unfocused in Main mode -> 0 Hz idle disarm
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.is_text_input_focused());
+                assert!(!view.caret_blink.is_timer_armed());
+            });
+
+            // 1. Search input focused -> arms timer
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::FocusSearch, None, cx);
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(view.is_text_input_focused());
+                assert!(view.caret_blink.is_timer_armed());
+            });
+
+            // Escape unfocuses search -> disarms immediately
+            dispatch_win(cx, win, key_down("escape", None, Modifiers::default()));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.is_text_input_focused());
+                assert!(!view.caret_blink.is_timer_armed());
+            });
+
+            // 2 & 3. NewSnippet modal -> SnippetTitle & SnippetBody arm timer
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::NewSnippet, None, cx);
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.focus_field, FocusField::SnippetTitle);
+                assert!(view.caret_blink.is_timer_armed());
+            });
+            dispatch_win(cx, win, key_down("tab", None, Modifiers::default()));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.focus_field, FocusField::SnippetBody);
+                assert!(view.caret_blink.is_timer_armed());
+                view.close_modal();
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.caret_blink.is_timer_armed());
+            });
+
+            // 4. EditClipText modal -> arms timer
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::EditSelected, None, cx);
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert_eq!(view.focus_field, FocusField::EditClipText);
+                assert!(view.caret_blink.is_timer_armed());
+                view.close_modal();
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.caret_blink.is_timer_armed());
+            });
+
+            // 5. AddCollection modal -> arms timer, Privacy modal -> disarms timer
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::AddCollection, None, cx);
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, cx| {
+                assert_eq!(view.focus_field, FocusField::CollectionName);
+                assert!(view.caret_blink.is_timer_armed());
+                view.dispatch_cmd(AppCmd::OpenPrivacyModal, None, cx);
+            });
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.is_text_input_focused());
+                assert!(!view.caret_blink.is_timer_armed());
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn native_scrollbar_supports_page_jump_thumb_drag_and_title_ellipsis() {
+        let tmp = unique_tmp_dir("scrollbar_ellipsis");
+        let store = seed_workspace(&tmp, 18);
+        let mut ws = store.load().unwrap();
+        let long_text =
+            "https://renkuos.org/documentation/architecture/very-long-clipboard-entry-title-that-must-truncate";
+        store
+            .record_text(&mut ws, long_text, Some("WebPositive"), true, 1_770_000_999)
+            .unwrap();
+
+        run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
+            draw_win(cx, win);
+            let (travel_px, title_main, title_qp) = handle
+                .update(cx, |view, _, _| {
+                    assert!(view.feed_scrollbar.is_scrollable());
+                    assert_eq!(view.feed_scrollbar.total_items, 19);
+                    assert_eq!(view.feed_scrollbar.visible_items, FEED_VISIBLE_WINDOW);
+                    assert!(view.feed_scrollbar_travel_px > 40.0);
+                    let first = view.selected_clip().unwrap().clone();
+                    (
+                        view.feed_scrollbar_travel_px,
+                        view.clip_row_title(&first, false, true),
+                        view.clip_row_title(&first, true, true),
+                    )
+                })
+                .unwrap();
+
+            // Long clip preview titles truncate cleanly with Unicode ellipsis
+            assert!(title_main.ends_with('…'), "expected ellipsis in '{title_main}'");
+            assert!(title_qp.ends_with('…'), "expected ellipsis in '{title_qp}'");
+            assert!(title_main.chars().count() <= 32);
+            assert!(title_qp.chars().count() <= 28);
+
+            // Simulate thumb drag via root MouseMove / MouseUp events
+            let _ = handle.update(cx, |view, _, _| {
+                view.feed_scrollbar.begin_drag(160.0);
+                assert!(view.feed_scrollbar.is_dragging());
+            });
+            dispatch_win(
+                cx,
+                win,
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: Point::new(px(352.0), px(160.0 + travel_px * 0.5)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::default(),
+                }),
+            );
+            draw_win(cx, win);
+            let dragged_offset = handle
+                .update(cx, |view, _, _| {
+                    assert!(view.feed_scroll_offset > 0);
+                    view.feed_scroll_offset
+                })
+                .unwrap();
+
+            dispatch_win(
+                cx,
+                win,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: Point::new(px(352.0), px(160.0 + travel_px * 0.5)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+            );
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(!view.feed_scrollbar.is_dragging());
+                assert_eq!(view.feed_scroll_offset, dragged_offset);
+            });
+
+            // Clickable lower track page-jump advances offset further
+            dispatch_win(cx, win, mouse_down(MouseButton::Left, 353.0, 500.0));
+            draw_win(cx, win);
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(
+                    view.feed_scroll_offset >= dragged_offset,
+                    "clicking lower track must page down cleanly"
+                );
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn status_toast_auto_clears_and_newer_toast_supersedes_previous_timer() {
+        let tmp = unique_tmp_dir("toast_autoclear");
+        let _store = seed_workspace(&tmp, 2);
+
+        let platform = RenkuPlatform::new_headless_software(120);
+        let passed = Rc::new(Cell::new(false));
+        let passed_app = passed.clone();
+        let tmp_run = tmp.clone();
+
+        Application::with_platform(platform).run(move |cx| {
+            let bounds = Bounds::centered(None, size(px(900.0), px(590.0)), cx);
+            let cfg = ClipboardLaunchConfig {
+                mode: WindowMode::Main,
+                data_dir: Some(tmp_run),
+                demo_mode: false,
+                e2e_actions_path: None,
+            };
+            let passed_win = passed_app.clone();
+            let open_task = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: None,
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    let theme = HaikuTheme::light();
+                    let catalog = Catalog::load_for_locale(Some("en"));
+                    cx.new(|cx| ClipboardView::new(theme, catalog, cfg, window, cx))
+                },
+            );
+
+            cx.spawn(async move |cx| {
+                let handle = open_task.await.unwrap();
+                let any_win: AnyWindowHandle = handle.into();
+                draw_win(cx, any_win);
+
+                // First toast with 35ms expiry, quickly superseded by second toast with 140ms expiry
+                let _ = handle.update(cx, |view, _, cx| {
+                    view.set_status_toast_with_duration("First", Duration::from_millis(35), cx);
+                    view.set_status_toast_with_duration("Second", Duration::from_millis(140), cx);
+                    assert_eq!(view.status_toast.as_deref(), Some("Second"));
+                });
+
+                // After 70ms, first timer has passed but second toast MUST still be visible
+                cx.background_executor()
+                    .timer(Duration::from_millis(70))
+                    .await;
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.status_toast.as_deref(),
+                        Some("Second"),
+                        "superseded toast timer must not clear newer toast"
+                    );
+                });
+
+                // After another 140ms, second toast MUST have auto-dismissed
+                cx.background_executor()
+                    .timer(Duration::from_millis(140))
+                    .await;
+                let _ = handle.update(cx, |view, _, _| {
+                    assert_eq!(
+                        view.status_toast, None,
+                        "status toast must auto-clear once its one-shot timer elapses"
+                    );
+                });
+
+                passed_win.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+        assert!(passed.get(), "async toast auto-clear test must complete");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn empty_filtered_state_clear_search_and_show_all_clips_recovery() {
+        let tmp = unique_tmp_dir("empty_recovery");
+        let _store = seed_workspace(&tmp, 4);
+
+        run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
+            // 1. Search yielding 0 matches -> clicking Clear Search button restores clips
+            let _ = handle.update(cx, |view, _, cx| {
+                view.run_e2e_action(
+                    E2eAction::Cmd("search zzzz_never_matches".to_string()),
+                    None,
+                    cx,
+                );
+                assert!(view.has_active_filter());
+                assert_eq!(view.visible_clip_ids().len(), 0);
+            });
+            draw_win(cx, win);
+
+            // Scan vertically through centered left empty-state area to click #empty-clear-filter
+            let mut recovered = false;
+            for y in [335.0, 345.0, 355.0, 365.0, 375.0, 385.0, 395.0, 405.0] {
+                dispatch_win(cx, win, mouse_down(MouseButton::Left, 180.0, y));
+                draw_win(cx, win);
+                if handle.update(cx, |v, _, _| !v.has_active_filter()).unwrap() {
+                    recovered = true;
+                    break;
+                }
+            }
+            assert!(recovered, "clicking Clear Search button must recover empty filtered state");
+            let _ = handle.update(cx, |view, _, _| {
+                assert!(view.search_query.is_empty());
+                assert_eq!(view.filter, SidebarFilter::All);
+                assert_eq!(view.visible_clip_ids().len(), 4);
+            });
+
+            // 2. Non-matching category filter (Images) -> Show All Clips restores All
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::FilterImages, None, cx);
+                assert!(view.has_active_filter());
+                assert_eq!(view.visible_clip_ids().len(), 0);
+                view.reset_search_and_filter();
+                assert!(!view.has_active_filter());
+                assert_eq!(view.visible_clip_ids().len(), 4);
+            });
+            draw_win(cx, win);
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn help_menu_has_no_duplicates_and_localized_errors_and_modals_work() {
+        let tmp = unique_tmp_dir("help_i18n");
+        let _store = seed_workspace(&tmp, 3);
+
+        run_headless_ui(WindowMode::Main, tmp.clone(), |handle, win, cx| {
+            let _ = handle.update(cx, |view, _, cx| {
+                // Help menu must not duplicate File or Privacy menu items
+                let file_labels: HashSet<&str> = view.menu_state.menus[0]
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        MenuItem::Action { label, .. } => Some(label.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let privacy_labels: HashSet<&str> = view.menu_state.menus[4]
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        MenuItem::Action { label, .. } => Some(label.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let help_labels: Vec<&str> = view.menu_state.menus[5]
+                    .items
+                    .iter()
+                    .filter_map(|i| match i {
+                        MenuItem::Action { label, .. } => Some(label.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(help_labels, vec!["Keyboard Shortcuts", "About Clipboard"]);
+                for lbl in &help_labels {
+                    assert!(!file_labels.contains(lbl));
+                    assert!(!privacy_labels.contains(lbl));
+                }
+
+                // Open Shortcuts and About modals
+                view.dispatch_cmd(AppCmd::OpenShortcutsModal, None, cx);
+                assert_eq!(view.modal, ModalKind::Shortcuts);
+                assert!(view.format_e2e_marker().contains("modal=shortcuts"));
+            });
+            draw_win(cx, win);
+
+            let _ = handle.update(cx, |view, _, cx| {
+                view.dispatch_cmd(AppCmd::OpenAboutModal, None, cx);
+                assert_eq!(view.modal, ModalKind::About);
+                assert!(view.format_e2e_marker().contains("modal=about"));
+            });
+            draw_win(cx, win);
+
+            // Switch to French catalog and verify localized transform/modal errors & shortcut toast
+            let _ = handle.update(cx, |view, _, cx| {
+                view.close_modal();
+                view.catalog = Catalog::load_for_locale(Some("fr"));
+                view.rebuild_menus();
+
+                // Invalid JSON transform produces localized French toast
+                view.apply_quick_transform(QuickTransform::FormatJson, cx);
+                assert_eq!(view.status_toast.as_deref(), Some("JSON invalide"));
+
+                // Empty NewSnippet produces localized French validation error
+                view.dispatch_cmd(AppCmd::NewSnippet, None, cx);
+                view.submit_modal();
+                match &view.modal {
+                    ModalKind::NewSnippet { error, .. } => {
+                        assert_eq!(
+                            error.as_deref(),
+                            Some("Le titre et le contenu sont requis.")
+                        );
+                    }
+                    other => panic!("expected NewSnippet error, got {other:?}"),
+                }
+
+                // Empty EditText produces localized French validation error
+                view.close_modal();
+                view.dispatch_cmd(AppCmd::EditSelected, None, cx);
+                view.clear_focused_field();
+                view.submit_modal();
+                match &view.modal {
+                    ModalKind::EditText { error, .. } => {
+                        assert_eq!(
+                            error.as_deref(),
+                            Some("Le texte ne peut pas être vide.")
+                        );
+                    }
+                    other => panic!("expected EditText error, got {other:?}"),
+                }
+
+                // Empty AddCollection produces localized French validation error
+                view.close_modal();
+                view.dispatch_cmd(AppCmd::AddCollection, None, cx);
+                view.submit_modal();
+                match &view.modal {
+                    ModalKind::AddCollection { error, .. } => {
+                        assert_eq!(
+                            error.as_deref(),
+                            Some("Le nom de la collection ne peut pas être vide.")
+                        );
+                    }
+                    other => panic!("expected AddCollection error, got {other:?}"),
+                }
+
+                // InstallGlobalShortcut produces clean localized toast with zero raw paths/flags
+                view.close_modal();
+                view.dispatch_cmd(AppCmd::InstallGlobalShortcut, None, cx);
+                let toast = view.status_toast.as_deref().unwrap();
+                assert!(toast.contains("Alt+Shift+V"));
+                assert!(!toast.contains("--quick-paste"));
+                assert!(!toast.contains("/boot/"));
+                assert!(toast.contains("RenkuOS"));
+            });
+            draw_win(cx, win);
+        });
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

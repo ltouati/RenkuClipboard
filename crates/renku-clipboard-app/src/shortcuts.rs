@@ -65,18 +65,11 @@ pub fn install_clipboard_shortcuts() -> Result<Vec<String>, String> {
         req_mods,
         forbid_mods,
     ) {
-        out.push(format!(
-            "Installed Alt+Shift+V -> {bin} --quick-paste in {shortcuts_path_str}"
-        ));
+        out.push("Global shortcut Alt+Shift+V installed".to_string());
     } else if cfg!(not(target_os = "haiku")) {
-        out.push(format!(
-            "Dry-run (non-RenkuOS host): would bind Alt+Shift+V (key={:#x}, mod={:#x}) -> {bin} --quick-paste",
-            HAIKU_KEY_V, req_mods
-        ));
+        out.push("Global shortcut Alt+Shift+V is only available on RenkuOS".to_string());
     } else {
-        return Err(format!(
-            "failed to update shortcuts_settings at {shortcuts_path_str}"
-        ));
+        return Err("Could not install global shortcut".to_string());
     }
     Ok(out)
 }
@@ -86,10 +79,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dry_run_install_shortcuts_succeeds_on_host() {
+    fn dry_run_install_shortcuts_succeeds_on_host_without_raw_paths_or_flags() {
         let msgs = install_clipboard_shortcuts().unwrap();
         assert_eq!(msgs.len(), 1);
         assert!(msgs[0].contains("Alt+Shift+V"));
-        assert!(msgs[0].contains("--quick-paste"));
+        assert!(!msgs[0].contains("--quick-paste"));
+        assert!(!msgs[0].contains("/boot/"));
+        assert!(!msgs[0].contains("shortcuts_settings"));
+        assert!(!msgs[0].contains("key="));
     }
 }

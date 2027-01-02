@@ -38,15 +38,7 @@ Source Code	Kind		Code source
 PNG Image	Kind		Image PNG
 Web Link	Kind		Lien Web
 Color Swatch	Kind		Nuancier
-HISTORY	Sidebar		HISTORIQUE
-SNIPPETS	Sidebar		EXTRAITS
-PINNED	Feed		ÉPINGLÉS
-TODAY	Feed		AUJOURD'HUI
-EARLIER	Feed		PLUS TÔT
-QUICK TRANSFORMS	Inspector		TRANSFORMATIONS RAPIDES
-DETAILS	Inspector		DÉTAILS
 Search clipboard history…	Toolbar		Rechercher dans l'historique…
-Type to filter clipboard history…	QuickPaste		Tapez pour filtrer l'historique…
 Pause	Toolbar		Pause
 Resume	Toolbar		Reprendre
 + New Snippet	Toolbar		+ Nouvel extrait
@@ -54,35 +46,35 @@ Resume	Toolbar		Reprendre
 Capturing	Status		Capture active
 Paused	Status		En pause
 Passwords excluded	Status		Mots de passe exclus
+Passwords included	Status		Mots de passe inclus
 item	Status		élément
 items	Status		éléments
 Pin	Action		Épingler
 Unpin	Action		Désépingler
 Snippet	Action		Extrait
-Paste Plain	Action		Texte brut
 Edit Text	Action		Modifier
 Open Full Window	Action		Fenêtre complète
+Clear Search	Action		Effacer la recherche
+Show All Clips	Action		Tout afficher
 Trim Whitespace	Transform		Suppr. espaces
 UPPERCASE	Transform		MAJUSCULES
 lowercase	Transform		minuscules
 Format JSON	Transform		Formater JSON
 URL Decode	Transform		Décoder URL
 One Line	Transform		Une ligne
-Type	Inspector		Type
-Length	Inspector		Taille
-Captured	Inspector		Capturé
 Collection	Inspector		Collection
-Source	Inspector		Source
-Dimensions	Inspector		Dimensions
 characters	Inspector		caractères
 line	Inspector		ligne
 lines	Inspector		lignes
 Copied to clipboard	Status		Copié dans le presse-papiers
 Copied plain text	Status		Texte brut copié
 Transformed and copied	Status		Transformé et copié
-Enter Copy  ·  Shift+Enter Plain Text	Footer		Entrée Copier  ·  Maj+Entrée Texte brut
-Up/Down Navigate  ·  Enter Copy  ·  Shift+Enter Plain Text  ·  1-9 Quick Pick  ·  Esc Close	Footer		Haut/Bas Naviguer  ·  Entrée Copier  ·  Maj+Entrée Texte brut  ·  1-9 Choix rapide  ·  Échap Fermer
+Transformed text exceeds limit	Status		Le texte transformé dépasse la limite
+Not valid JSON	Status		JSON invalide
+Could not format JSON.	Status		Impossible de formater le JSON.
+Decoded bytes are not valid UTF-8	Status		Les données décodées ne sont pas un UTF-8 valide
 No clips match your filter.	Empty		Aucun élément ne correspond au filtre.
+No clips yet.	Empty		Aucun élément pour le moment.
 Copy text, links, code, colors, or images to build your clipboard history.	Empty		Copiez du texte, des liens, du code, des couleurs ou des images pour remplir l'historique.
 Select a clip to preview details and quick transforms.	Empty		Sélectionnez un élément pour voir son aperçu et ses transformations.
 New Snippet	Modal		Nouvel extrait
@@ -93,11 +85,9 @@ Add Collection	Modal		Ajouter une collection
 Edit Clip Text	Modal		Modifier le texte
 Privacy & Retention	Modal		Confidentialité et conservation
 Exclude passwords and secrets automatically	Modal		Exclure automatiquement les mots de passe et secrets
-Keep unpinned history for	Modal		Conserver l'historique non épinglé pendant
 7 days	Modal		7 jours
 30 days	Modal		30 jours
 90 days	Modal		90 jours
-Excluded apps	Modal		Applications exclues
 Save	Modal		Enregistrer
 Cancel	Modal		Annuler
 Create	Modal		Créer
@@ -106,6 +96,19 @@ Close	Modal		Fermer
 About Clipboard	Help		À propos de Presse-papiers
 Keyboard Shortcuts	Help		Raccourcis clavier
 Clipboard history is stored privately on this computer.	Modal		L'historique est stocké en privé sur cet ordinateur.
+Version {v}	Help		Version {v}
+Focus search	Help		Rechercher
+Navigate clips	Help		Parcourir les éléments
+Quick pick visible item	Help		Sélection rapide d'un élément visible
+Filter by category	Help		Filtrer par catégorie
+Title and content are required.	Modal		Le titre et le contenu sont requis.
+Snippet exceeds maximum allowed size.	Modal		L'extrait dépasse la taille maximale autorisée.
+Text cannot be empty.	Modal		Le texte ne peut pas être vide.
+Text exceeds maximum allowed size.	Modal		Le texte dépasse la taille maximale autorisée.
+Cannot edit text of an image clip.	Modal		Impossible de modifier le texte d'une image.
+Collection name cannot be empty.	Modal		Le nom de la collection ne peut pas être vide.
+A collection with that name already exists.	Modal		Une collection portant ce nom existe déjà.
+Maximum number of collections reached.	Modal		Nombre maximal de collections atteint.
 Just now	Time		À l'instant
 Copy HEX	Action		Copier HEX
 Copy RGB	Action		Copier RGB
@@ -125,6 +128,13 @@ Enable Background Capture at Boot	Menu		Activer la capture en arrière-plan au d
 Disable Background Capture at Boot	Menu		Désactiver la capture en arrière-plan au démarrage
 Capture clipboard in background at boot	Modal		Capturer le presse-papiers en arrière-plan au démarrage
 Records every copy automatically at boot, even when Clipboard is closed.	Modal		Enregistre automatiquement chaque copie au démarrage, même lorsque Presse-papiers est fermé.
+Background clipboard capture enabled at boot	Status		Capture en arrière-plan activée au démarrage
+Background clipboard capture at boot disabled	Status		Capture en arrière-plan désactivée au démarrage
+Background capture disabled, but the watcher did not stop in time.	Status		Capture désactivée, mais le service ne s'est pas arrêté à temps.
+Could not update background capture setting.	Status		Impossible de modifier la capture en arrière-plan.
+Global shortcut Alt+Shift+V installed	Status		Raccourci global Alt+Shift+V installé
+Global shortcut Alt+Shift+V is only available on RenkuOS	Status		Le raccourci global Alt+Shift+V n'est disponible que sur RenkuOS
+Could not install global shortcut	Status		Impossible d'installer le raccourci global
 Copy Plain	Action		Texte brut
 Background at boot	Status		Actif au démarrage
 Control how Clipboard captures and stores history.	Modal		Choisissez comment Presse-papiers capture et conserve l'historique.
