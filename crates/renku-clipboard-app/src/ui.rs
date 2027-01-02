@@ -238,6 +238,7 @@ pub struct ClipboardView {
     now_secs: u64,
     poller_started: bool,
     poller_stop: Arc<AtomicBool>,
+    poller_wake_tx: Option<std::sync::mpsc::SyncSender<()>>,
     launch_dir: PathBuf,
     autostart_enabled: bool,
     notify_reaper: NotifyReaper,
@@ -245,7 +246,10 @@ pub struct ClipboardView {
 
 impl Drop for ClipboardView {
     fn drop(&mut self) {
-        self.poller_stop.store(true, Ordering::Relaxed);
+        self.poller_stop.store(true, Ordering::Release);
+        if let Some(tx) = self.poller_wake_tx.take() {
+            let _ = tx.try_send(());
+        }
         self.caret_blink.disarm();
     }
 }
@@ -326,6 +330,7 @@ impl ClipboardView {
             now_secs,
             poller_started: false,
             poller_stop: Arc::new(AtomicBool::new(false)),
+            poller_wake_tx: None,
             launch_dir,
             autostart_enabled,
             notify_reaper: NotifyReaper::default(),
@@ -357,19 +362,20 @@ impl ClipboardView {
             return;
         }
         self.poller_started = true;
-        self.poller_stop.store(false, Ordering::Relaxed);
+        self.poller_stop.store(false, Ordering::Release);
 
         if cfg!(target_os = "haiku") && !cfg!(test) {
             let stop = self.poller_stop.clone();
             let store = self.store.clone();
             let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+            self.poller_wake_tx = Some(tx.clone());
             std::thread::spawn(move || {
                 use renku_clipboard_sys::ClipboardWatcher;
                 let mut watcher = ClipboardWatcher::start();
                 let mut last_retry = std::time::Instant::now();
                 let mut last_count = clipboard_system_count();
                 let mut last_stamp = store.history_stamp();
-                while !stop.load(Ordering::Relaxed) {
+                while !stop.load(Ordering::Acquire) {
                     if watcher.is_none() && last_retry.elapsed() >= Duration::from_secs(30) {
                         watcher = ClipboardWatcher::start();
                         last_retry = std::time::Instant::now();
@@ -380,7 +386,7 @@ impl ClipboardView {
                         std::thread::sleep(Duration::from_secs(2));
                         false
                     };
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Acquire) {
                         break;
                     }
                     let cur_count = clipboard_system_count();
@@ -396,7 +402,7 @@ impl ClipboardView {
             let stop_async = self.poller_stop.clone();
             cx.spawn(async move |this, cx| {
                 let rx = Arc::new(std::sync::Mutex::new(rx));
-                while !stop_async.load(Ordering::Relaxed) {
+                while !stop_async.load(Ordering::Acquire) {
                     let rx_bg = rx.clone();
                     let signaled = cx
                         .background_executor()
@@ -412,8 +418,11 @@ impl ClipboardView {
                     let Some(has_event) = signaled else {
                         break;
                     };
+                    if stop_async.load(Ordering::Acquire) {
+                        break;
+                    }
                     if this.upgrade().is_none() {
-                        stop_async.store(true, Ordering::Relaxed);
+                        stop_async.store(true, Ordering::Release);
                         break;
                     }
                     if has_event {
@@ -425,7 +434,7 @@ impl ClipboardView {
                             })
                             .is_ok();
                         if !keep_going {
-                            stop_async.store(true, Ordering::Relaxed);
+                            stop_async.store(true, Ordering::Release);
                             break;
                         }
                     }
@@ -441,11 +450,11 @@ impl ClipboardView {
         let stop = self.poller_stop.clone();
         let mut last_seen_stamp = self.last_history_stamp;
         cx.spawn(async move |this, cx| {
-            while !stop.load(Ordering::Relaxed) {
+            while !stop.load(Ordering::Acquire) {
                 cx.background_executor()
                     .timer(IDLE_DISK_POLL_INTERVAL)
                     .await;
-                if stop.load(Ordering::Relaxed) || this.upgrade().is_none() {
+                if stop.load(Ordering::Acquire) || this.upgrade().is_none() {
                     break;
                 }
                 let cur_stamp = store.history_stamp();

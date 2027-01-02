@@ -26,19 +26,22 @@ pub struct Catalog {
 impl Catalog {
     pub fn load_for_locale(override_locale: Option<&str>) -> Self {
         let code = detect_system_locale(override_locale);
-
         let disk_path = PathBuf::from("/boot/system/data/locale/catalogs")
             .join(CLIPBOARD_APP_SIGNATURE)
             .join(format!("{code}.catkeys"));
+        Self::load_with_disk_overlay(code, &disk_path)
+    }
 
-        let text = read_file_capped(&disk_path, 256 * 1024)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .unwrap_or_else(|| embedded_catalog_text(&code).to_string());
-
+    fn load_with_disk_overlay(code: String, disk_path: &Path) -> Self {
+        let mut entries = parse_catkeys(embedded_catalog_text(&code));
+        if let Ok(bytes) = read_file_capped(disk_path, 256 * 1024)
+            && let Ok(disk_text) = String::from_utf8(bytes)
+        {
+            entries.extend(parse_catkeys(&disk_text));
+        }
         Self {
             locale: code,
-            entries: parse_catkeys(&text),
+            entries,
         }
     }
 
@@ -297,6 +300,28 @@ mod tests {
 
         let fr = Catalog::load_for_locale(Some("fr"));
         assert_eq!(fr.tr_fmt("{n}m ago", &[("{n}", "5")]), "il y a 5 min");
+    }
+
+    #[test]
+    fn disk_catalog_overlays_embedded_entries_without_dropping_new_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "renku_clip_catkeys_overlay_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let disk_cat = dir.join("fr.catkeys");
+        std::fs::write(
+            &disk_cat,
+            "1\tfrench\tapplication/x-vnd.RenkuOS-Clipboard\t0\nClipboard\tApp\t\tMon Presse-papiers\n",
+        )
+        .unwrap();
+
+        let cat = Catalog::load_with_disk_overlay("fr".to_string(), &disk_cat);
+        assert_eq!(cat.tr("Clipboard"), "Mon Presse-papiers");
+        assert_eq!(cat.tr("Passwords included"), "Mots de passe inclus");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
